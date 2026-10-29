@@ -237,7 +237,7 @@ Connect
 Setup
   demobite setup            Check and install everything (Chrome, encoder, skill)
 
-Or ask your coding agent: "Record a demo of <your flow> and upload it to DemoBites"
+Product demos are filmed from the app: open DemoBites → Demo Agent. This machine does the filming.
 demobite <command> --help explains one command.`);
 };
 const skillInstalled = fs.existsSync(path.join(dest, "SKILL.md"));

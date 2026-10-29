@@ -23,6 +23,8 @@ const isMap = (out) => {
   assert.match(out, /^  ○ Not connected\. Run the install line from the app's Terminal tab, or: demobite login$/m);
   assert.ok(!out.includes("✓"), "no installer checks");
   assert.ok(!out.includes("npx"), "demobite, never npx");
+  assert.ok(!out.includes("Or ask your coding agent"), "no agent line: demos are filmed from the app");
+  assert.match(out, /^Product demos are filmed from the app: open DemoBites → Demo Agent\. This machine does the filming\.$/m);
   assert.ok(!/\bpid\b/.test(out) && !out.includes("listen.log"), "never the pid or the log path");
 };
 
