@@ -40,7 +40,7 @@ test("demobite help prints the map and exits 0", () => {
 
 test("bare demobite on an installed machine prints the map, writes nothing", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "demobite-map-"));
-  const skill = path.join(home, "skills", "agentic-recorder", "SKILL.md");
+  const skill = path.join(home, "skills", "agentic-recorder", "scripts", "plan.mjs");
   fs.mkdirSync(path.dirname(skill), { recursive: true });
   fs.writeFileSync(skill, "# agentic-recorder\n");
   const r = run(home);

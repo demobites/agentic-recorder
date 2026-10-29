@@ -128,7 +128,7 @@ const printStatus = () => {
   for (const [k, v] of rows) console.log(`    - ${k.padEnd(w)}  ${v}`);
 };
 if (arg === "--version" || arg === "-v" || arg === "version") { console.log(pkg.version); process.exit(0); }
-if (arg === "status" && !process.argv[3]) { printStatus(); process.exit(0); }
+if (arg === "status") { printStatus(); process.exit(0); }
 // `demobite stop` ends a running `demobite rec`: typed inside the recorded shell (DEMOBITE_REC_PID; the recorder
 // cuts the stop line itself out of the tape) or from any other terminal (the recorder's rec.json; the tape ends
 // where it is). The recorder then asks "Send to DemoBites?" in its own window. Quiet inside: the recorder speaks.
@@ -240,10 +240,10 @@ Setup
 Product demos are filmed from the app: open DemoBites → Demo Agent. This machine does the filming.
 demobite <command> --help explains one command.`);
 };
-const skillInstalled = fs.existsSync(path.join(dest, "SKILL.md"));
+const skillInstalled = fs.existsSync(path.join(dest, "scripts", "plan.mjs"));
 if (arg === "help" || arg === "--help" || arg === "-h" || (arg === "" && skillInstalled)) { printMap(); process.exit(0); }
 // A word the launcher does not know never falls into the setup path (it used to): the map, exit 2.
-const KNOWN = new Set(["", "setup", "rec", "stop", "record", "retake", "login", "logout", "on", "off", "status", "logs", "mcp", "repo", "listen", "pool", "briefs", "rules", "agentic-recorder"]);
+const KNOWN = new Set(["", "setup", "rec", "stop", "record", "retake", "login", "logout", "on", "off", "status", "logs", "mcp", "repo", "listen", "pool", "agentic-recorder"]);
 if (!KNOWN.has(arg)) { console.error(`Unknown command: ${arg}\n`); printMap(); process.exit(2); }
 // record <code> (Update Radar batches) and retake <biteId> left with the sales pivot: demos are filmed from the app.
 if (arg === "record" || arg === "retake") { console.log("  Demos are filmed from the app now: open DemoBites → Demo Agent. This machine does the filming (demobite status)."); process.exit(2); }
@@ -269,62 +269,6 @@ if (arg === "rec") {
   process.exit(r.status ?? 1);
 }
 
-// ── 0. record <code> (UPDATE RADAR, 1.6.0) ─────────────────────────────────
-// The Update Radar page shows `npx demobite record <code>` next to a workflow
-// whose briefs are approved. The person runs it in the terminal or in the
-// coding agent where the recorder is installed. It runs NO setup: it checks
-// the skill is installed, respects the auth gate (a missing key prints the
-// login line and stops, nothing opens by itself), asks the server for the
-// batch behind the code, writes .recorder/radar/<code>/bundle.json, prints
-// the briefs in order and then the instruction for the agent. The text is
-// addressed to the agent, plain, and never contains the api key.
-if (arg === "record") {
-  const slug = String(process.argv[3] ?? "").trim().toLowerCase();
-  if (!slug || !/^[a-z0-9-]{1,32}$/.test(slug)) {
-    console.log("Usage: npx demobite record <code>\nThe code is the short one on the Update Radar page, like k3fx9q.");
-    process.exit(2);
-  }
-  const briefsScript = path.join(dest, "scripts", "briefs.mjs");
-  if (!fs.existsSync(path.join(dest, "SKILL.md")) || !fs.existsSync(briefsScript)) {
-    console.log("The agentic-recorder skill is not installed on this machine.\nRun `npx demobite` first (it installs the skill and the recorder), then run this command again.");
-    process.exit(1);
-  }
-  // An older installed skill does not know the record code. Refresh the
-  // skill's files from this package (the same copy bare `npx demobite`
-  // does; no npm install, so nothing slow happens here).
-  if (!fs.readFileSync(briefsScript, "utf8").includes("--slug") || !fs.existsSync(path.join(dest, "scripts", "batch.mjs"))) {
-    const copy = (from, to) => fs.copyFileSync(path.join(pkgRoot, from), path.join(dest, to));
-    fs.mkdirSync(path.join(dest, "scripts"), { recursive: true });
-    copy("skill/SKILL.md", "SKILL.md");
-    for (const f of fs.readdirSync(path.join(pkgRoot, "skill/scripts"))) copy(`skill/scripts/${f}`, `scripts/${f}`);
-    for (const f of fs.readdirSync(path.join(pkgRoot, "scripts"))) copy(`scripts/${f}`, `scripts/${f}`);
-    ok(`Skill files refreshed to v${pkg.version} → ${dest}`);
-  }
-  const cfg = readCfg();
-  if (!cfg?.api_key) {
-    console.log("Before we record, this project needs a DemoBites account.\nRun `npx demobite login` (it prints a link to approve in your browser), then run this command again.");
-    process.exit(1);
-  }
-  const r = spawnSync(process.execPath, [briefsScript, "list", "--slug", slug], {
-    stdio: "inherit",
-    cwd: process.cwd(),
-    env: { ...process.env, DEMOBITE_CLI: "1" },
-  });
-  if (r.status !== 0) process.exit(r.status ?? 1);
-  console.log(`
-Follow the agentic-recorder skill (${path.join(dest, "SKILL.md").replace(os.homedir(), "~")}, section "Record a batch by slug"), in four steps:
-  1. List: the batch above; the bundle is in .recorder/radar/${slug}/ (one draft per brief in briefs/).
-  2. Refactor + questions: walk EVERY brief against the repository and the running app before anything films;
-     post each refined brief back (\`node scripts/briefs.mjs refine ${slug} <briefId>\`); ask every open
-     question in ONE message, then write the storyboards to .recorder/radar/${slug}/storyboards/<briefId>.json.
-  3. One approval: show the refined storyboards together and ask one yes for the batch ("Film these N?").
-  4. Film in the background: \`node scripts/batch.mjs run ${slug}\` films them in parallel, each on its own
-     profile, and delivers each take as it lands; relay its progress lines.
-When the run ends, report per brief and end with the workflow page link printed above; the person watches
-the demos arrive there.
-`);
-  process.exit(0);
-}
 
 // ── 1. Environment checks ──────────────────────────────────────────────────
 // THE SETUP PATH (2026-10-29): `demobite setup`, re-runnable any time, and bare `demobite` once, on a
@@ -345,14 +289,14 @@ const chromePaths = [
 const haveChrome = chromePaths.some((p) => fs.existsSync(p)) || hasBin("google-chrome") || hasBin("google-chrome-stable");
 if (haveChrome) ok("Google Chrome (films with the real browser)");
 else console.log("  · Google Chrome not found — installing Playwright's Chromium for the recorder");
-if (hasBin("claude")) ok("Claude Code found (optional: `--engine=claude` plans demos with it, on your own plan)");
 
 // ── 2. Install / update the skill ──────────────────────────────────────────
 fs.mkdirSync(dest, { recursive: true });
 fs.mkdirSync(path.join(dest, "scripts"), { recursive: true });
 const copy = (from, to) => fs.copyFileSync(path.join(pkgRoot, from), path.join(dest, to));
-copy("skill/SKILL.md", "SKILL.md");
 for (const f of fs.readdirSync(path.join(pkgRoot, "skill/scripts"))) copy(`skill/scripts/${f}`, `scripts/${f}`);
+// The coding-agent instruction file and the old doors left with the sales pivot (2026-10-29): a stale copy goes.
+for (const f of ["SKILL.md", "scripts/briefs.mjs", "scripts/batch.mjs", "scripts/retake.mjs"]) fs.rmSync(path.join(dest, f), { force: true });
 for (const f of fs.readdirSync(path.join(pkgRoot, "scripts"))) copy(`scripts/${f}`, `scripts/${f}`);
 ok(`Skill installed → ${dest}`);
 
@@ -582,25 +526,15 @@ if (arg === "listen") {
   // speak to it. The model that FILMS is ours (JOB_MODEL), passed per job: the
   // output quality is DemoBites' to defend, never a hidden knob on the machine.
   const JOB_MODEL = process.env.DEMOBITES_JOB_MODEL || "sonnet";
-  // THE BUILT-IN AGENT (1.14.0, founder 2026-10-15): demos are planned by DemoBites' own planner
-  // (scripts/plan.mjs ↔ PUT /api/recorder/agent) and filmed by the camera scripts; no coding agent
-  // needed on the machine. Claude Code stays an option: `--engine=claude` (or DEMOBITES_ENGINE=claude)
-  // plans with it instead, on the person's own plan, and their code never passes through DemoBites.
-  const engine = (argvRest.find((a) => a.startsWith("--engine=")) || "").slice(9) || process.env.DEMOBITES_ENGINE || "builtin";
+  // THE BUILT-IN AGENT (1.14.0, founder 2026-10-15; the only engine since 2026-10-29): demos are planned by
+  // DemoBites' own planner (scripts/plan.mjs ↔ PUT /api/recorder/agent) and filmed by the camera scripts.
+  const engine = "builtin";
   const claudeVersion = (() => {
     if (!agentBin) return null;
     const v = spawnSync(agentBin, ["--version"], { encoding: "utf8", timeout: 8000 });
     return v.status === 0 ? (v.stdout.trim().match(/\d+\.\d+(?:\.\d+)?/) || [null])[0] : null;
   })();
-  const agentInfo = (() => {
-    if (engine !== "claude") return { agent: "DemoBites agent", agent_version: pkg.version, engine: "builtin", claude_version: claudeVersion, code_sharing: !process.env.DEMOBITES_NO_CODE, model: null, effort: null, job_model: JOB_MODEL };
-    if (!agentBin) return { agent: null, agent_version: null, engine: "claude", model: null, effort: null, job_model: null };
-    const v = spawnSync(agentBin, ["--version"], { encoding: "utf8", timeout: 8000 });
-    const version = v.status === 0 ? (v.stdout.trim().match(/\d+\.\d+(?:\.\d+)?/) || [null])[0] : null;
-    let settings = {};
-    try { settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".claude", "settings.json"), "utf8")); } catch { /* defaults */ }
-    return { agent: "Claude Code", agent_version: version, engine: "claude", model: typeof settings.model === "string" ? settings.model : null, effort: typeof settings.effortLevel === "string" ? settings.effortLevel : (typeof settings.effort === "string" ? settings.effort : null), job_model: JOB_MODEL };
-  })();
+  const agentInfo = { agent: "DemoBites agent", agent_version: pkg.version, engine: "builtin", claude_version: claudeVersion, code_sharing: !process.env.DEMOBITES_NO_CODE, model: null, effort: null, job_model: JOB_MODEL };
   // The repo this listener was started in (the Code signal on the rail): the
   // git remote's owner/name, or null when the folder is not a repo.
   const repo = (() => {
@@ -723,7 +657,7 @@ if (arg === "listen") {
   const settled = () => { if (!selfUpdating) return; if (fs.existsSync(UPDATE)) { fs.rmSync(UPDATE, { force: true }); fs.rmSync(PKG_DIR + ".prev", { recursive: true, force: true }); console.log(`  ${new Date().toISOString()} update: ${pkg.version} is in and checked in`); } };
 
   console.log(`\n  Connected as "${name}" for ${cfg.workspace?.name ? `"${cfg.workspace.name}"` : "your workspace"} on ${base.replace(/^https?:\/\//, "")}.`);
-  console.log(`  Ask for a demo in the app (Create → Agentic Capture). ${engine === "claude" ? (agentBin ? `Claude Code${agentInfo.agent_version ? " " + agentInfo.agent_version : ""} plans the demos, on your own plan; they film on ${JOB_MODEL} unless you pick another model in the app.` : "! --engine=claude, but Claude Code was not found on this machine.") : `Demos are planned by the DemoBites agent on ${JOB_MODEL} (pick another model in the app)${process.env.DEMOBITES_NO_CODE ? "; code sharing is off" : repo ? "; the files it reads from this project are logged in each take" : ""}.`}`);
+  console.log(`  Ask for a demo in the app (Demo Agent). Demos are planned by the DemoBites agent on ${JOB_MODEL} (pick another model in the app)${process.env.DEMOBITES_NO_CODE ? "; code sharing is off" : repo ? "; the files it reads from this project are logged in each take" : ""}.`);
   // The one thing the person must know, boxed (founder 2026-10-15): this
   // window is the machine's side of every recording. The login service has no window: one line instead.
   if (SERVICE) console.log(`  ${new Date().toISOString()} connected (login service, pid ${process.pid})`);
@@ -860,8 +794,7 @@ if (arg === "listen") {
     // offline mid-take (the gap after the last step used to do exactly that).
     noteState({ busy: true, job: job.id });
     const heartbeat = setInterval(() => { void api({ action: "checkin", machine_id: listen.machine_id, name, readiness: readiness(), busy: true }); }, 5000);
-    console.log(`\n  ▶ Job ${job.id}: ${job.brief.slice(0, 100)}${job.brief.length > 100 ? "…" : ""}  (${engine === "claude" ? "Claude Code" : "DemoBites agent"} on ${model})`);
-    if (engine !== "claude") {
+    console.log(`\n  ▶ Job ${job.id}: ${job.brief.slice(0, 100)}${job.brief.length > 100 ? "…" : ""}  (DemoBites agent on ${model})`);
       // The built-in agent: plan.mjs plans with the server's planner, films with the camera scripts.
       await event(job.id, "started", { machine: name });
       const takeDir = path.join(process.cwd(), ".recorder", "takes", job.id);
@@ -879,48 +812,6 @@ if (arg === "listen") {
       clearInterval(heartbeat);
       console.log(`  ■ Job ${job.id} ${st?.status ?? "ended"}.\n`);
       waitOn();
-      return;
-    }
-    if (!agentBin) { await event(job.id, "failed", { message: "Claude Code is not installed on this machine" }); clearInterval(heartbeat); waitOn(); return; }
-    await event(job.id, "started", { machine: name });
-    const prompt = [
-      "Film a demo with the agentic-recorder skill. Read ~/.claude/skills/agentic-recorder/SKILL.md first and follow it exactly, in LISTENING MODE (its section \"Listening mode\"): the person is watching in the DemoBites app, not here — never ask anything in this conversation; the scripts carry every question to the app and bring the answer back.",
-      `Brief: ${job.brief}`,
-      job.url ? `Address to start from: ${job.url}` : "Address: work it out from this project (the saved config, the codebase).",
-      `Show the storyboard before filming: ${job.review_storyboard ? "yes — run storyboard.mjs await and obey its answer" : "no — storyboard.mjs await returns film at once"}.`,
-    ].join("\n");
-    const child = (await import("node:child_process")).spawn(agentBin, ["-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"], {
-      cwd: process.cwd(),
-      env: { ...process.env, RECORDER_JOB: job.id, RECORDER_BASE: base, RECORDER_LISTEN: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let buf = "";
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString();
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-        if (!line.trim()) continue;
-        try {
-          const m = JSON.parse(line);
-          if (m.type === "assistant") {
-            for (const c of m.message?.content ?? []) {
-              if (c.type === "text" && c.text?.trim()) { console.log(`  · ${c.text.trim().split("\n")[0].slice(0, 140)}`); void event(job.id, "agent", { text: c.text.trim().slice(0, 1200) }); }
-            }
-          }
-        } catch { /* not a JSON line */ }
-      }
-    });
-    child.stderr.on("data", (chunk) => { const t = chunk.toString().trim(); if (t) console.error(`  ! ${t.split("\n")[0].slice(0, 160)}`); });
-    const code = await new Promise((resolve) => child.on("close", resolve));
-    const st = await api({ action: "poll", job_id: job.id });
-    if (st && !["ready", "failed", "cancelled"].includes(st.status)) {
-      if (code === 0) await event(job.id, "note", { text: "The agent finished without a ready signal." });
-      await event(job.id, "failed", { message: code === 0 ? "The demo did not come through — try again" : `The agent stopped (exit ${code})` });
-    }
-    clearInterval(heartbeat);
-    console.log(`  ■ Job ${job.id} ${st?.status ?? "ended"}.\n`);
-    waitOn();
   };
 
   for (;;) {
@@ -980,36 +871,7 @@ Other MCP clients: any Streamable HTTP client works with the same URL + header.
   return false;
 };
 
-if (arg === "retake") {
-  const biteId = process.argv[3];
-  if (!biteId || !/^\d+$/.test(biteId)) { warn('Usage: npx demobite retake <biteId> [--note "what changed"]'); process.exit(2); }
-  let cfg = readCfg();
-  if (!cfg?.api_key) {
-    console.log("\n  Not connected yet — linking this machine to DemoBites first…\n");
-    const r = spawnSync(process.execPath, [path.join(dest, "scripts", "login.mjs")], { stdio: "inherit", cwd: process.cwd() });
-    if (r.status !== 0) process.exit(r.status ?? 1);
-    cfg = readCfg();
-  }
-  if (!cfg?.api_key) { warn("Login did not complete — run: npx demobite login"); process.exit(1); }
-  const r = spawnSync(process.execPath, [path.join(dest, "scripts", "retake.mjs"), ...process.argv.slice(3)], { stdio: "inherit", cwd: process.cwd() });
-  process.exit(r.status ?? 1);
-}
 
-// Batch of briefs (2026-09-13): `npx demobite briefs list <batchId>` etc. and
-// `npx demobite status <takeDir|stagingId>` hand straight to the skill scripts.
-// WORKSPACE RULES (1.4): `npx demobite rules` prints the workspace's standing rules.
-if (arg === "briefs" || arg === "status" || arg === "rules") {
-  let cfg = readCfg();
-  if (!cfg?.api_key) {
-    console.log("\n  Not connected yet — linking this machine to DemoBites first…\n");
-    const r = spawnSync(process.execPath, [path.join(dest, "scripts", "login.mjs")], { stdio: "inherit", cwd: process.cwd() });
-    if (r.status !== 0) process.exit(r.status ?? 1);
-    cfg = readCfg();
-  }
-  if (!cfg?.api_key) { warn("Login did not complete — run: npx demobite login"); process.exit(1); }
-  const r = spawnSync(process.execPath, [path.join(dest, "scripts", `${arg}.mjs`), ...process.argv.slice(3)], { stdio: "inherit", cwd: process.cwd() });
-  process.exit(r.status ?? 1);
-}
 
 if (arg === "mcp") {
   let cfg = readCfg();
