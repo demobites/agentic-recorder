@@ -14,9 +14,11 @@ const run = (home, ...args) => spawnSync(process.execPath, [launcher, ...args], 
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const isMap = (out) => {
   assert.match(out, /^demobite v\d+\.\d+\.\d+ — the DemoBites agentic recorder\n/);
-  for (const header of ["\nRecord\n", "\nConnect\n", "\nSetup\n"]) assert.ok(out.includes(header), `section ${header.trim()}`);
-  assert.match(out, /^  demobite record <code>\s+Film the briefs behind an Update Radar code$/m);
-  assert.match(out, /^  demobite rec · stop\s+Record this terminal as a demo · finish it$/m);
+  for (const header of ["\nRecord terminal\n", "\nConnect\n", "\nSetup\n"]) assert.ok(out.includes(header), `section ${header.trim()}`);
+  assert.ok(!/demobite record|demobite retake/.test(out), "the old doors are off the map");
+  for (const line of out.split("\n").filter((l) => /^  demobite /.test(l))) assert.ok(!line.includes(" · "), `one command per row: ${line}`);
+  assert.match(out, /^  demobite rec\s+Record this terminal as a demo$/m);
+  assert.match(out, /^  demobite stop\s+Finish the recording/m);
   assert.match(out, /^  demobite setup\s+Check and install everything/m);
   assert.match(out, /^  ○ Not connected\. Run the install line from the app's Terminal tab, or: demobite login$/m);
   assert.ok(!out.includes("✓"), "no installer checks");
@@ -62,7 +64,7 @@ test("demobite status prints one fact per row, the user and the fresh product na
   for (const line of out.split("\n").slice(1).filter(Boolean)) assert.match(line, /^    - /, `every fact on its own dashed row: ${line}`);
   // the map's own line reads the same facts
   const m = run(home, "help").stdout;
-  assert.match(m, /^  ● Connected as shai\.wolkomir@gmail\.com \(Shai Wolkomir\) · "Vision Defense" on dev\.demobites\.com · listener on \(login service\)$/m);
+  assert.match(m, /^  ● Connected as shai\.wolkomir@gmail\.com \(Shai Wolkomir\)\n    - name      "MacBook-Air-6"\n    - product   "Vision Defense"\n    - server    dev\.demobites\.com\n    - listener  login service$/m);
 });
 
 test("demobite stop with nothing running says so and exits 1", () => {
@@ -70,4 +72,14 @@ test("demobite stop with nothing running says so and exits 1", () => {
   const r = run(home, "stop");
   assert.equal(r.status, 1);
   assert.match(r.stdout, /No recording is running\. Start one with: demobite rec/);
+});
+
+test("record and retake say demos are filmed from the app", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "demobite-old-"));
+  for (const a of ["record", "retake"]) {
+    const r = run(home, a, "x");
+    assert.equal(r.status, 2, a);
+    assert.match(r.stdout, /Demos are filmed from the app now/);
+    assert.ok(!r.stdout.includes("Record terminal"), "no map for a known old word");
+  }
 });

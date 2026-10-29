@@ -208,21 +208,29 @@ if (arg === "off") {
 const printMap = () => {
   const { lock, live, st, name, host, user } = connection();
   const who = whoLine(user);
-  const status = live
-    ? `● Connected as ${who ?? `"${name}"`}${st?.workspace ? ` · "${st.workspace}"` : ""} on ${host} · listener on (${lock.service ? "login service" : "a Terminal window"})`
+  // THE MAP (founder 2026-10-29): one command per row, never two in one; the connection as sub-rows under
+  // "Connected"; Record terminal = rec + stop; the old record <code> / retake rows are gone (filmed from the app).
+  const head = live
+    ? [`● Connected${who ? ` as ${who}` : ""}`,
+       `  - name      "${name}"`,
+       `  - product   ${st?.workspace ? `"${st.workspace}"` : "(the app has not said yet)"}`,
+       `  - server    ${host}`,
+       `  - listener  ${lock.service ? "login service" : "a Terminal window"}`].join("\n  ")
     : "○ Not connected. Run the install line from the app's Terminal tab, or: demobite login";
   console.log(`demobite v${pkg.version} — the DemoBites agentic recorder
-  ${status}
+  ${head}
 
-Record
-  demobite rec · stop       Record this terminal as a demo · finish it
-  demobite record <code>    Film the briefs behind an Update Radar code
-  demobite retake <biteId>  Film a bite again
+Record terminal
+  demobite rec              Record this terminal as a demo
+  demobite stop             Finish the recording, from here or from any other terminal
 
 Connect
-  demobite login · logout   Link this project to your DemoBites account
-  demobite on · off         Start or stop the listener
-  demobite status · logs    What the listener is doing
+  demobite login            Link this project to your DemoBites account
+  demobite logout           Forget this machine's key
+  demobite on               Start the listener (a login service: it wakes with the machine)
+  demobite off              Stop the listener and remove the login service
+  demobite status           What the listener is doing
+  demobite logs             The listener's last lines
   demobite mcp              Let your coding agent manage DemoBites
   demobite repo <site>      Where the app's code lives on this machine
 
@@ -237,6 +245,8 @@ if (arg === "help" || arg === "--help" || arg === "-h" || (arg === "" && skillIn
 // A word the launcher does not know never falls into the setup path (it used to): the map, exit 2.
 const KNOWN = new Set(["", "setup", "rec", "stop", "record", "retake", "login", "logout", "on", "off", "status", "logs", "mcp", "repo", "listen", "pool", "briefs", "rules", "agentic-recorder"]);
 if (!KNOWN.has(arg)) { console.error(`Unknown command: ${arg}\n`); printMap(); process.exit(2); }
+// record <code> (Update Radar batches) and retake <biteId> left with the sales pivot: demos are filmed from the app.
+if (arg === "record" || arg === "retake") { console.log("  Demos are filmed from the app now: open DemoBites → Demo Agent. This machine does the filming (demobite status)."); process.exit(2); }
 
 console.log(`\ndemobite v${pkg.version} — the DemoBites agentic recorder\n`);
 
