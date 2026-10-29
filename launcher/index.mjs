@@ -8,6 +8,7 @@
 //   npx demobite@latest login      connect this machine to DemoBites
 //   npx demobite@latest mcp        register the DemoBites management MCP
 //   npx demobite@latest logout     disconnect (revokes the key server-side)
+//   npx demobite@latest rec        record your terminal session as a tape → a terminal demo
 //   demobite on [--connect <code>] the listener as a LOGIN SERVICE (1.18.0): wakes with the machine, never twice
 //   demobite off | status | logs   the service's switch and its truth
 //   npx demobite record <code>     UPDATE RADAR (1.6.0): list a workflow's approved briefs for the agent
@@ -223,6 +224,25 @@ const KNOWN = new Set(["", "setup", "record", "retake", "login", "logout", "on",
 if (!KNOWN.has(arg)) { console.error(`Unknown command: ${arg}\n`); printMap(); process.exit(2); }
 
 console.log(`\ndemobite v${pkg.version} — the DemoBites agentic recorder\n`);
+
+// ── 0. The terminal recorder ───────────────────────────────────────────────
+// `npx demobite rec` records your shell session as a pty byte tape (never
+// pixels) and sends it to DemoBites on your Y. It needs one thing, node-pty,
+// installed once beside the skill's tools (like Playwright is); the full
+// setup below is not run for it. Help: npx demobite rec --help
+if (arg === "rec") {
+  const skillDir = path.join(os.homedir(), ".claude", "skills", "agentic-recorder");
+  if (!fs.existsSync(path.join(skillDir, "node_modules", "node-pty"))) {
+    console.log("  Installing node-pty (one-time)…");
+    fs.mkdirSync(skillDir, { recursive: true });
+    const r = spawnSync("npm", ["install", "--prefix", skillDir, "--silent", "--no-audit", "--no-fund", "node-pty"], { stdio: "inherit" });
+    if (r.status !== 0) { warn(`Install failed — run: npm install --prefix ${skillDir} node-pty`); process.exit(1); }
+  }
+  const r = spawnSync(process.execPath, [path.join(pkgRoot, "scripts", "rec.mjs"), ...process.argv.slice(3)], {
+    stdio: "inherit", cwd: process.cwd(), env: { ...process.env, DEMOBITE_PTY_DIR: skillDir, DEMOBITE_PKG_ROOT: pkgRoot },
+  });
+  process.exit(r.status ?? 1);
+}
 
 // ── 0. record <code> (UPDATE RADAR, 1.6.0) ─────────────────────────────────
 // The Update Radar page shows `npx demobite record <code>` next to a workflow

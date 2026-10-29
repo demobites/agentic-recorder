@@ -171,6 +171,16 @@ npx demobite record <code>
 
 It lists the batch and its briefs in order, saves them under `.recorder/radar/<code>/`, and tells your agent what to do next, in four steps: it walks every brief against your repository and your running app and posts the refined briefs back (the Radar page marks them "Refined on your machine"), asks you every open question once in one message, shows you all the refined storyboards together for one yes, then films them in the background, in parallel (two or three at a time, each in its own browser profile), delivering each take as it lands. A failed take never stops the others. The workflow page shows each demo arriving; publishing stays a separate step there.
 
+## Terminal demos
+
+A terminal session can be a demo too. `demobite rec` runs your shell inside a recorder and keeps a tape of what you type and what the terminal draws, with timestamps: bytes, never pixels, and nothing is ever re-executed. ssh, docker, tmux, vim and Claude Code are all one tape. Keystrokes typed at a password prompt are never written.
+
+```bash
+demobite rec --title "Set up the CLI"
+```
+
+Leave the shell (`exit` or Ctrl-D) to finish. The tape stays on your machine until you answer Y to "Send to DemoBites?"; DemoBites then reads it into steps, shows you one page of what to cut, fold or mask, and on your approval synthesizes the demo in its own terminal, with a copy button per command. A kept tape (`.recorder/terminal/<stamp>.json`) can be sent later with `demobite rec --send <tape>`. Sessions stop at 30 minutes. macOS and Linux today; Windows is coming. Without the installer, `npx demobite rec` does the same.
+
 The package also includes a DemoBites management MCP for releases and centers:
 
 ```bash
