@@ -4,7 +4,9 @@
 // the tape stays on this machine until you say Y. DemoBites reads the tape into acts, you approve the cut once, and
 // the demo is synthesized in the DemoBites terminal with a copy button per command.
 //
-//   demobite rec [--title "…"]      record a session (ends when you leave the shell: exit / Ctrl-D)
+//   demobite rec [--title "…"]      record a session; `demobite stop` (or exit / Ctrl-D) finishes it
+//   demobite stop                   end the recording: typed inside the recorded shell (the stop line is cut from
+//                                   the tape) or from any other terminal (the tape ends where it is)
 //   demobite rec --send <tape>      send a tape you kept earlier
 //
 // Tape v1: {version:1, cmd, cols, rows, term, started, duration, user, home, hostname, platform, shell, cwd,
@@ -26,7 +28,9 @@ const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 
 const ok = (m) => console.log(`  ✓ ${m}`);
 const warn = (m) => console.log(`  ! ${m}`);
 const HELP = `
-  demobite rec [--title "…"]     record your shell session; leave the shell (exit / Ctrl-D) to finish
+  demobite rec [--title "…"]     record your shell session
+  demobite stop                  finish it — typed where you are recording, or from any other terminal
+                                 (exit / Ctrl-D in the recorded shell finishes it too)
   demobite rec --send <tape>     send a tape you kept earlier
   demobite rec --help
 
@@ -86,7 +90,7 @@ if (flag("--send") !== undefined) {
 // ── recording ─────────────────────────────────────────────────────────────────
 if (process.platform === "win32") { warn("Terminal recording on Windows is coming; today it needs macOS or Linux."); process.exit(2); }
 if (!process.stdin.isTTY || !process.stdout.isTTY) { warn("demobite rec needs a terminal (run it in your shell, not through a pipe)."); process.exit(2); }
-if (process.env.DEMOBITE_REC) { warn("You are already recording — leave this shell to finish."); process.exit(2); }
+if (process.env.DEMOBITE_REC) { warn("You are already recording — type demobite stop, or leave this shell, to finish."); process.exit(2); }
 const ptyDir = process.env.DEMOBITE_PTY_DIR || path.join(os.homedir(), ".claude", "skills", "agentic-recorder");
 let pty;
 try { pty = createRequire(path.join(ptyDir, "package.json"))("node-pty"); }
@@ -112,9 +116,16 @@ for (let n = 2; fs.existsSync(tapePath); n++) tapePath = path.join(outDir, `${st
 const t0 = process.hrtime.bigint();
 const now = () => Math.round(Number(process.hrtime.bigint() - t0) / 1e5) / 1e4;
 const events = [];
-let keys = 0, dark = 0, stoppedByLimit = false, finished = false;
+let keys = 0, dark = 0, stoppedByLimit = false, stoppedByDoor = null, finished = false;
+// THE STOP DOORS (founder 2026-10-29: "why wouldn't we have a stop rec"): `demobite stop` typed inside the recorded
+// shell finds this process by DEMOBITE_REC_PID and sends SIGUSR1 (the stop line itself is cut from the tape);
+// from any other terminal it finds it by <home>/rec.json and sends SIGUSR2 (the tape ends where it is).
+const HOME = process.env.DEMOBITE_HOME || path.join(os.homedir(), ".demobite");
+const REC = path.join(HOME, "rec.json");
+console.log("  ● Recording. Type demobite stop, or exit, to finish.\n");
 
-const p = pty.spawn(cmd[0], cmd.slice(1), { name: term, cols, rows, cwd: process.cwd(), env: { ...process.env, DEMOBITE_REC: "1" }, encoding: null });
+const p = pty.spawn(cmd[0], cmd.slice(1), { name: term, cols, rows, cwd: process.cwd(), env: { ...process.env, DEMOBITE_REC: "1", DEMOBITE_REC_PID: String(process.pid) }, encoding: null });
+try { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(REC, JSON.stringify({ pid: process.pid, started: started.toISOString(), cwd: process.cwd(), tape: tapePath }, null, 2) + "\n"); } catch {}
 
 // A password prompt is the pty in LINE mode with echo off (getpass, sudo, ssh, `read -s`: -echo and icanon). A line
 // editor or a TUI (zsh, bash readline, vim, Claude Code) is in RAW mode (-icanon) and echoes by itself, so its keys
@@ -140,19 +151,34 @@ const onResize = () => { cols = process.stdout.columns || cols; rows = process.s
 process.stdout.on("resize", onResize);
 const timer = setTimeout(() => { stoppedByLimit = true; p.kill("SIGHUP"); }, limit * 1000);
 for (const sig of ["SIGTERM", "SIGHUP"]) process.on(sig, () => { try { p.kill("SIGHUP"); } catch {} });
+process.on("SIGUSR1", () => { stoppedByDoor = "inside"; try { p.kill("SIGHUP"); } catch {} });
+process.on("SIGUSR2", () => { stoppedByDoor = "outside"; try { p.kill("SIGHUP"); } catch {} });
+// The stop line, cut: the input events after the previous Enter up to the last one (the keystrokes of
+// `demobite stop`), and everything drawn from the first of them on — the tape ends at the prompt before it.
+const cutStopLine = () => {
+  let last = -1; for (let i = events.length - 1; i >= 0; i--) if (events[i][1] === "i") { last = i; break; }
+  if (last < 0) return;
+  let first = last;
+  for (let i = last - 1; i >= 0; i--) { const e = events[i]; if (e[1] !== "i") continue; if (Buffer.from(e[2], "base64").toString().includes("\r")) break; first = i; }
+  const typed = events.slice(first, last + 1).filter((e) => e[1] === "i").map((e) => Buffer.from(e[2], "base64").toString()).join("");
+  if (!/stop/.test(typed)) return;
+  events.splice(first);
+};
 
 async function finish() {
   if (finished) return; finished = true;
   clearTimeout(timer);
   process.stdin.off("data", onKey); process.stdout.off("resize", onResize);
   try { process.stdin.setRawMode(false); } catch {}
-  const duration = now();
+  try { const r = JSON.parse(fs.readFileSync(REC, "utf8")); if (r.pid === process.pid) fs.rmSync(REC, { force: true }); } catch {}
+  if (stoppedByDoor === "inside") cutStopLine();
+  const duration = stoppedByDoor === "inside" && events.length ? events[events.length - 1][0] : now();
   // cols/rows are the size the session started with; resizes are on the tape as "r" events
   const tape = { version: 1, cmd, cols: cols0, rows: rows0, term, started: started.toISOString(), duration,
     user: os.userInfo().username, home: os.homedir(), hostname: os.hostname().replace(/\.local$/, ""), platform: process.platform, shell, cwd: process.cwd(), events };
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(tapePath, JSON.stringify(tape));
-  const why = stoppedByLimit ? ` · stopped at the ${limit >= 60 ? `${Math.round(limit / 60)}-minute` : `${limit}-second`} limit` : "";
+  const why = stoppedByLimit ? ` · stopped at the ${limit >= 60 ? `${Math.round(limit / 60)}-minute` : `${limit}-second`} limit` : stoppedByDoor ? " · stopped with demobite stop" : "";
   console.log(`\n\n  ✓ Recorded ${fmt(duration)} · ${keys} keystrokes${dark ? ` (${dark} dark, not written)` : ""} · ${events.filter((e) => e[1] === "o").length} screen updates${why}`);
   console.log(`    ${path.relative(process.cwd(), tapePath)}\n`);
   if (!events.some((e) => e[1] === "i")) { console.log("  Nothing was typed, so there is nothing to send. The tape is kept.\n"); process.exit(0); }

@@ -179,7 +179,7 @@ A terminal session can be a demo too. `demobite rec` runs your shell inside a re
 demobite rec --title "Set up the CLI"
 ```
 
-Leave the shell (`exit` or Ctrl-D) to finish. The tape stays on your machine until you answer Y to "Send to DemoBites?"; DemoBites then reads it into steps, shows you one page of what to cut, fold or mask, and on your approval synthesizes the demo in its own terminal, with a copy button per command. A kept tape (`.recorder/terminal/<stamp>.json`) can be sent later with `demobite rec --send <tape>`. Sessions stop at 30 minutes. macOS and Linux today; Windows is coming. Without the installer, `npx demobite rec` does the same.
+Type `demobite stop` where you are recording to finish (the stop line itself is cut from the tape), or run it from any other terminal; leaving the shell (`exit` or Ctrl-D) finishes it too. The tape stays on your machine until you answer Y to "Send to DemoBites?"; DemoBites then reads it into steps, shows you one page of what to cut, fold or mask, and on your approval synthesizes the demo in its own terminal, with a copy button per command. A kept tape (`.recorder/terminal/<stamp>.json`) can be sent later with `demobite rec --send <tape>`. Sessions stop at 30 minutes. macOS and Linux today; Windows is coming. Without the installer, `npx demobite rec` does the same.
 
 The package also includes a DemoBites management MCP for releases and centers:
 

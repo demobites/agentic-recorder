@@ -129,6 +129,20 @@ const printStatus = () => {
 };
 if (arg === "--version" || arg === "-v" || arg === "version") { console.log(pkg.version); process.exit(0); }
 if (arg === "status" && !process.argv[3]) { printStatus(); process.exit(0); }
+// `demobite stop` ends a running `demobite rec`: typed inside the recorded shell (DEMOBITE_REC_PID; the recorder
+// cuts the stop line itself out of the tape) or from any other terminal (the recorder's rec.json; the tape ends
+// where it is). The recorder then asks "Send to DemoBites?" in its own window. Quiet inside: the recorder speaks.
+if (arg === "stop") {
+  const inside = Number(process.env.DEMOBITE_REC_PID) || 0;
+  const rec = readJson(path.join(HOME, "rec.json"));
+  const alive = (n) => { try { process.kill(n, 0); return true; } catch { return false; } };
+  const pid = inside || (rec?.pid && alive(rec.pid) ? rec.pid : 0);
+  const none = () => { console.log("  No recording is running. Start one with: demobite rec"); process.exit(1); };
+  if (!pid) none();
+  if (!inside) console.log(`  Stopping the recording${rec?.cwd ? ` in ${rec.cwd.replace(os.homedir(), "~")}` : ""} — answer "Send to DemoBites?" in that window.`);
+  try { process.kill(pid, inside ? "SIGUSR1" : "SIGUSR2"); } catch { none(); }
+  process.exit(0);
+}
 if (arg === "logs") {
   const n = Number(process.argv[3] || 40);
   let text = ""; try { text = fs.readFileSync(LOG, "utf8"); } catch { /* none */ }
@@ -201,6 +215,7 @@ const printMap = () => {
   ${status}
 
 Record
+  demobite rec · stop       Record this terminal as a demo · finish it
   demobite record <code>    Film the briefs behind an Update Radar code
   demobite retake <biteId>  Film a bite again
 
@@ -220,7 +235,7 @@ demobite <command> --help explains one command.`);
 const skillInstalled = fs.existsSync(path.join(dest, "SKILL.md"));
 if (arg === "help" || arg === "--help" || arg === "-h" || (arg === "" && skillInstalled)) { printMap(); process.exit(0); }
 // A word the launcher does not know never falls into the setup path (it used to): the map, exit 2.
-const KNOWN = new Set(["", "setup", "record", "retake", "login", "logout", "on", "off", "status", "logs", "mcp", "repo", "listen", "pool", "briefs", "rules", "agentic-recorder"]);
+const KNOWN = new Set(["", "setup", "rec", "stop", "record", "retake", "login", "logout", "on", "off", "status", "logs", "mcp", "repo", "listen", "pool", "briefs", "rules", "agentic-recorder"]);
 if (!KNOWN.has(arg)) { console.error(`Unknown command: ${arg}\n`); printMap(); process.exit(2); }
 
 console.log(`\ndemobite v${pkg.version} — the DemoBites agentic recorder\n`);

@@ -16,6 +16,7 @@ const isMap = (out) => {
   assert.match(out, /^demobite v\d+\.\d+\.\d+ — the DemoBites agentic recorder\n/);
   for (const header of ["\nRecord\n", "\nConnect\n", "\nSetup\n"]) assert.ok(out.includes(header), `section ${header.trim()}`);
   assert.match(out, /^  demobite record <code>\s+Film the briefs behind an Update Radar code$/m);
+  assert.match(out, /^  demobite rec · stop\s+Record this terminal as a demo · finish it$/m);
   assert.match(out, /^  demobite setup\s+Check and install everything/m);
   assert.match(out, /^  ○ Not connected\. Run the install line from the app's Terminal tab, or: demobite login$/m);
   assert.ok(!out.includes("✓"), "no installer checks");
@@ -62,4 +63,11 @@ test("demobite status prints one fact per row, the user and the fresh product na
   // the map's own line reads the same facts
   const m = run(home, "help").stdout;
   assert.match(m, /^  ● Connected as shai\.wolkomir@gmail\.com \(Shai Wolkomir\) · "Vision Defense" on dev\.demobites\.com · listener on \(login service\)$/m);
+});
+
+test("demobite stop with nothing running says so and exits 1", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "demobite-stop-"));
+  const r = run(home, "stop");
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /No recording is running\. Start one with: demobite rec/);
 });

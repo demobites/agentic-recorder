@@ -8,6 +8,7 @@ import path from "node:path";
 import http from "node:http";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const ptyDir = process.env.DEMOBITE_PTY_DIR; if (!ptyDir) { console.log("set DEMOBITE_PTY_DIR to a dir with node_modules/node-pty"); process.exit(2); }
@@ -114,6 +115,37 @@ const s4 = await session([], [
 ], { DEMOBITE_REC_MAX_SECONDS: "3" });
 check("nested rec refuses", s4.out.includes("You are already recording"));
 check("the hard stop ends the session", s4.out.includes("stopped at the 3-second limit") && s4.out.includes("Kept on this machine"), (s4.out.match(/Recorded[^\n]*/) || [])[0]);
+
+// 6. `demobite stop` typed inside the recorded shell: the session ends, the stop line is not on the tape
+const launcher = path.join(root, "launcher", "index.mjs");
+const before6 = tapes().length;
+const s6 = await session([], [
+  ["$ ", "echo the first line\r"],
+  ["the first line", null], ["$ ", `node ${launcher} stop\r`],
+  ["Send to DemoBites? [Y/n]", "n\r"],
+]);
+check("rec says how to finish on its first line", s6.out.includes("Recording. Type demobite stop, or exit, to finish."));
+check("stop inside ends the session", s6.out.includes("stopped with demobite stop") && s6.out.includes("Kept on this machine"), (s6.out.match(/Recorded[^\n]*/) || [])[0]);
+const t6 = JSON.parse(fs.readFileSync(tapes()[before6], "utf8"));
+check("the command before it is on the tape", decode(t6, "i").includes("echo the first line\r") && decode(t6, "o").includes("the first line"));
+check("the stop line is cut from the tape", !decode(t6, "i").includes("index.mjs stop") && !decode(t6, "o").includes("index.mjs stop"), `${t6.events.length} events, duration ${t6.duration}`);
+check("the tape ends at the last kept event", t6.duration === t6.events[t6.events.length - 1][0]);
+check("rec.json is gone after the session", !fs.existsSync(path.join(home, ".demobite", "rec.json")));
+
+// 7. `demobite stop` from another terminal (rec.json): the session ends, the tape ends where it is
+const before7 = tapes().length;
+const s7 = await session([], [
+  ["$ ", "echo outside door\r"],
+  ["outside door", null], ["$ ", `env -u DEMOBITE_REC_PID node ${launcher} stop\r`],
+  ["Send to DemoBites? [Y/n]", "n\r"],
+]);
+check("stop outside says where and ends the session", s7.out.includes("Stopping the recording in") && s7.out.includes("stopped with demobite stop"), s7.out.includes("Stopping") ? "" : s7.out.slice(-400).replace(/\s+/g, " "));
+const t7 = JSON.parse(fs.readFileSync(tapes()[before7], "utf8"));
+check("outside: the tape ends where it is (the line stays)", decode(t7, "i").includes("env -u DEMOBITE_REC_PID"));
+
+// 8. nothing running
+const s8 = spawnSync(process.execPath, [launcher, "stop"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } });
+check("stop with nothing running: exit 1", s8.status === 1 && s8.stdout.includes("No recording is running"));
 
 app.close();
 console.log(fails ? `\n${fails} FAILED · ${tmp}` : `\nall good · ${tmp}`);
