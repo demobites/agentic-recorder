@@ -44,7 +44,12 @@ if (argv.includes("--help") || argv.includes("-h")) { console.log(HELP); process
 
 const pkgRoot = process.env.DEMOBITE_PKG_ROOT || path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const APP = "https://app.demobites.com";
-const readCfg = () => { try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), ".recorder", "config.json"), "utf8")); } catch { return null; } };
+// THE MACHINE'S CONNECTION (founder 2026-10-29, a tape from ~ went to a production login): the folder's own
+// key first, else the listener's (<home>/home/.recorder/config.json — the machine paired from the app's Terminal
+// tab). Only a machine with neither starts a login.
+const readJsonFile = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+const listenerHome = path.join(process.env.DEMOBITE_HOME || path.join(os.homedir(), ".demobite"), "home");
+const readCfg = () => readJsonFile(path.join(process.cwd(), ".recorder", "config.json")) ?? readJsonFile(path.join(listenerHome, ".recorder", "config.json"));
 const fmt = (s) => s >= 60 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : `${s.toFixed(0)} s`;
 
 // ── sending ───────────────────────────────────────────────────────────────────
@@ -151,7 +156,7 @@ const onResize = () => { cols = process.stdout.columns || cols; rows = process.s
 process.stdout.on("resize", onResize);
 const timer = setTimeout(() => { stoppedByLimit = true; p.kill("SIGHUP"); }, limit * 1000);
 for (const sig of ["SIGTERM", "SIGHUP"]) process.on(sig, () => { try { p.kill("SIGHUP"); } catch {} });
-process.on("SIGUSR1", () => { stoppedByDoor = "inside"; try { p.kill("SIGHUP"); } catch {} });
+process.on("SIGUSR1", () => { stoppedByDoor = "inside"; setTimeout(() => { try { p.kill("SIGHUP"); } catch {} }, 200); });
 process.on("SIGUSR2", () => { stoppedByDoor = "outside"; try { p.kill("SIGHUP"); } catch {} });
 // The stop line, cut: the input events after the previous Enter up to the last one (the keystrokes of
 // `demobite stop`), and everything drawn from the first of them on — the tape ends at the prompt before it.
