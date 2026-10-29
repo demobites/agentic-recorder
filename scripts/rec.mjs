@@ -74,7 +74,7 @@ async function send(tapePath, title) {
   } catch (e) { warn(`Could not reach ${base} (${e.message}). The tape is kept: ${path.relative(process.cwd(), tapePath)}`); return false; }
   if (res.status === 401) { warn("This machine's key was refused — run: demobite login, then: demobite rec --send " + path.relative(process.cwd(), tapePath)); return false; }
   if (!res.ok) { warn(`DemoBites refused the tape (${res.status}${body?.error ? ": " + body.error : ""}). It is kept: ${path.relative(process.cwd(), tapePath)}`); return false; }
-  ok(`Sent. DemoBites is reading it — approve the cut here:\n\n    ${base}/demos/terminal/${body.recording_id}\n`);
+  ok(`Sent. DemoBites is reading it — approve the cut here:\n\n    ${base}/demos/terminal/${body.recording_id}\n\n  Your library: ${base}/demos\n`);
   return true;
 }
 const ask = (q) => new Promise((r) => { const rl = readline.createInterface({ input: process.stdin, output: process.stdout }); rl.question(q, (a) => { rl.close(); r(a.trim()); }); });
