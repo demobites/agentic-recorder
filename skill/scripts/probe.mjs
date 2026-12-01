@@ -8,6 +8,14 @@
 // report lists the visible controls on that page so the planner can pick the
 // real one, and the run stops there.
 //
+// THE EYES (founder 2026-12-01, "the heart and soul of what we're doing"): after EVERY step, not only a failure,
+// the probe prints a `now on screen:` block — the open dialog first with its title and controls, then the page's
+// controls (screen-read.mjs, the reader explore.mjs and vocab.mjs share) — so the planner learns what each click
+// revealed instead of asking the person. A new action, `select` ({ action: "select", selector: <trigger>,
+// option: "<text>" }), opens a dropdown and picks the option whose text matches (exact, startsWith, contains);
+// the report names the options it saw. A `type` step whose selector does not resolve but whose `label` names a
+// field is resolved from the field's <label>, and the selector it used is reported for the planner to copy.
+//
 // THE SCROLL LAW (founder's take of 2026-10-18 jumped instead of scrolling):
 // every target reports its geometry back, the element's top and bottom in the
 // viewport at the moment of the probe and the viewport's height, so the
@@ -18,6 +26,7 @@
 //   node scripts/probe.mjs <storyboard.json>
 import fs from "node:fs";
 import path from "node:path";
+import { screenLines, openOptions, matchOption, selectorByLabel } from "./screen-read.mjs";
 
 const file = process.argv[2];
 if (!file) { console.error("Usage: node scripts/probe.mjs <storyboard.json>"); process.exit(2); }
@@ -44,9 +53,9 @@ const VIEWPORT = launchOpts.viewport.height;
 const FOLD_MARGIN = 120;
 const geometry = [];
 
-const visible = async (selector, minY) => {
+const visible = async (selector, minY, timeout = 8000) => {
   const loc = page.locator(selector);
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const n = await loc.count().catch(() => 0);
     for (let i = 0; i < Math.min(n, 12); i++) {
@@ -66,26 +75,11 @@ const place = (n, s, box) => {
   const where = bottom > VIEWPORT - FOLD_MARGIN ? " — BELOW THE FOLD: a scroll step goes before it" : top < 0 ? " — ABOVE THE VIEWPORT: a scroll step goes before it" : "";
   return ` (top ${top}, bottom ${bottom} of ${VIEWPORT})${where}`;
 };
-const controls = async () => page.evaluate(() => {
-  const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
-  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
-  const label = (el) => clean(el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || "");
-  const seen = new Set();
-  const items = [];
-  for (const el of document.querySelectorAll("a[href], button, [role='button'], [role='tab'], [role='menuitem'], input, textarea, select, [role='link']")) {
-    if (!vis(el)) continue;
-    const l = label(el);
-    if (!l || l.length > 60) continue;
-    const tag = el.tagName.toLowerCase();
-    const key = `${tag}:${l}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const extra = el.getAttribute("data-test") || el.getAttribute("data-testid") || el.getAttribute("aria-label") || "";
-    items.push(`${tag}${el.getAttribute("role") ? `[role=${el.getAttribute("role")}]` : ""} "${l}"${extra && extra !== l ? ` (${extra})` : ""}${tag === "a" ? ` → ${el.getAttribute("href")}` : ""}`);
-    if (items.length >= 60) break;
-  }
-  return items;
-});
+/** What is on screen now: the open overlay first, then the page (30 items at most). */
+const nowOnScreen = async (heading = "now on screen") => {
+  try { const ls = await screenLines(page, 30); out(`  ${heading}:${ls.length ? `\n${ls.map((l) => `  ${l}`).join("\n")}` : " (no controls)"}`); } catch { /* page gone */ }
+};
+const opts = (xs) => (xs.length ? xs.join(" · ") : "(none)");
 
 const started = Date.now();
 for (const [i, s] of steps.entries()) {
@@ -96,6 +90,7 @@ for (const [i, s] of steps.entries()) {
       await page.goto(s.url, { waitUntil: "networkidle", timeout: 45000 }).catch(() => page.goto(s.url, { waitUntil: "load", timeout: 45000 }));
       await page.waitForTimeout(1500);
       out(`step ${n} goto ${s.url}: ok — "${(await page.title().catch(() => "")).slice(0, 80)}" at ${page.url()}`);
+      await nowOnScreen();
     } else if (s.action === "settle") {
       await page.waitForTimeout(Math.min(ms(s.ms, 1200), 4000));
       out(`step ${n} settle: ok`);
@@ -103,17 +98,26 @@ for (const [i, s] of steps.entries()) {
       await page.mouse.wheel(0, s.dy || 0);
       await page.waitForTimeout(600);
       out(`step ${n} scroll ${s.dy}: ok`);
-    } else if (s.action === "click" || s.action === "hover" || s.action === "expect" || s.action === "type") {
-      const hit = await visible(s.selector, s.minY);
+      await nowOnScreen();
+    } else if (s.action === "click" || s.action === "hover" || s.action === "expect" || s.action === "type" || s.action === "select") {
+      let hit = await visible(s.selector, s.minY);
+      let used = s.selector;
+      // A field named only by its <label>: resolve the type step from the label's words (the Threshold input of
+      // 2026-12-01 had no id, name, placeholder or aria-label).
+      if (!hit && s.action === "type" && typeof s.label === "string" && s.label.trim()) {
+        const alt = await selectorByLabel(page, s.label.trim());
+        if (alt) { const h2 = await visible(alt, s.minY, 2000); if (h2) { hit = h2; used = alt; } }
+      }
       const el = hit?.el ?? null;
-      const geo = hit ? place(n, s, hit.box) : "";
+      const geo = hit ? place(n, { ...s, selector: used }, hit.box) : "";
       if (!el) {
         out(`step ${n} ${s.action} ${JSON.stringify(s.selector)}: NOT FOUND on ${page.url()}`);
-        out(`  visible controls here:\n    ${(await controls()).join("\n    ")}`);
+        await nowOnScreen("visible controls here");
         failed = true;
         if (s.required === false) continue;
         break;
       }
+      const resolvedBy = used !== s.selector ? ` — resolved by its label as ${JSON.stringify(used)}: copy that selector into the step` : "";
       if (s.action === "click" && s.pointed !== true) {
         await el.hover().catch(() => {});
         await el.click({ timeout: 8000 });
@@ -122,16 +126,42 @@ for (const [i, s] of steps.entries()) {
         let revealed = "";
         if (typeof s.reveals === "string" && s.reveals) revealed = (await visible(s.reveals, 0)) ? `, reveals ${JSON.stringify(s.reveals)} seen` : `, reveals ${JSON.stringify(s.reveals)} NOT SEEN`;
         out(`step ${n} click ${JSON.stringify(s.selector)}: ok${geo}${revealed} — now at ${page.url()}`);
+        await nowOnScreen();
+      } else if (s.action === "select") {
+        // The trigger, then the option: the resolution record.mjs shares (screen-read.mjs).
+        await el.hover().catch(() => {});
+        await el.click({ timeout: 8000 });
+        const list = await openOptions(page, el, 2000);
+        if (!list.kind) {
+          out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(s.option)}: NO LIST OPENED${geo} — the click opened no [role=listbox], [role=menu] or <select>`);
+          await nowOnScreen();
+          failed = true;
+          break;
+        }
+        const k = matchOption(list.options, s.option);
+        if (k < 0) {
+          out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(s.option)}: NO OPTION MATCHES${geo} — options: ${opts(list.options)}`);
+          await page.keyboard.press("Escape").catch(() => {});
+          failed = true;
+          break;
+        }
+        if (list.kind === "native") { await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k })); await page.keyboard.press("Escape").catch(() => {}); }
+        else await list.items[k].click({ timeout: 8000 });
+        await page.waitForTimeout(Math.min(ms(s.after, 1200), 4000));
+        out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(list.options[k])}: ok${geo} — options: ${opts(list.options)}`);
+        await nowOnScreen();
       } else if (s.action === "type") {
         if (s.clear) await el.fill("");
         await el.click({ timeout: 8000 }).catch(() => {});
         await el.type(String(s.text), { delay: 10 });
         if (s.enter) { await page.keyboard.press("Enter"); await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000)); }
-        out(`step ${n} type into ${JSON.stringify(s.selector)}: ok${geo} — now at ${page.url()}`);
+        out(`step ${n} type into ${JSON.stringify(s.selector)}: ok${geo}${resolvedBy} — now at ${page.url()}`);
+        await nowOnScreen();
       } else {
         await el.hover().catch(() => {});
         await page.waitForTimeout(400);
         out(`step ${n} ${s.action === "click" ? "pointed at" : s.action} ${JSON.stringify(s.selector)}: ok${geo}`);
+        if (s.action === "hover") await nowOnScreen();
       }
     } else {
       out(`step ${n}: unknown action ${JSON.stringify(s.action)}`);
@@ -140,7 +170,7 @@ for (const [i, s] of steps.entries()) {
     }
   } catch (e) {
     out(`step ${n} ${s.action} ${JSON.stringify(s.selector ?? s.url ?? "")}: FAILED — ${String(e.message).split("\n")[0].slice(0, 160)}`);
-    try { out(`  visible controls here:\n    ${(await controls()).join("\n    ")}`); } catch { /* page gone */ }
+    await nowOnScreen("visible controls here");
     failed = true;
     break;
   }

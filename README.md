@@ -23,7 +23,7 @@ To connect, open the link printed in your terminal and approve the connection in
 From then on, bare `demobite` prints the map and whether this machine is connected:
 
 ```
-demobite v1.49.0 — the DemoBites agentic recorder
+demobite v1.50.0 — the DemoBites agentic recorder
   ● Connected as you@company.com (Your Name)
     - name      "your-machine"
     - product   "Your product"

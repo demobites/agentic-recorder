@@ -19,6 +19,9 @@ export const secondsOf = (s, firstNarrated) => {
     case "click": return 0.7 + 0.9 + Math.max(ms(s.after, 2000) / 1000, say) + (/href|^a\b|url/i.test(String(s.selector ?? "")) || s.url ? 1.0 : 0.3) + slack;
     case "hover": return 0.7 + Math.max(ms(s.dwell, 1600) / 1000, say) + slack;
     case "type": return 1.0 + String(s.text ?? "").length * 0.05 + Math.max(ms(s.after, 1500) / 1000, say) + slack;
+    // A select (1.50.0): two flights — the glide, dwell and press on the trigger as a click, then the glide to the
+    // option (~0.7 s), a short settle and the press (0.5 s), then the beat.
+    case "select": return 0.7 + 0.9 + 0.7 + 0.5 + Math.max(ms(s.after, 2000) / 1000, say) + 0.3 + slack;
     case "expect": return 0.3;
     default: return 1 + say;
   }

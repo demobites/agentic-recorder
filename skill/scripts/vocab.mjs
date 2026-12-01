@@ -11,10 +11,15 @@
 // (founder, 2026-09-14: a take said "Release Readiness" while the app said
 // "Assignments").
 //
+// THE EYES (founder 2026-12-01): the controls are read by screen-read.mjs, the reader the dry run and the
+// exploration use, so the three agree: a field named only by its <label> keeps that name, a combobox comes with
+// its current value, and an open dialog's fields and comboboxes join the harvest under the dialog's title.
+//
 // Prints a short inventory so the agent can read it in chat before writing.
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
+import { readPage, formatControl } from "./screen-read.mjs";
 
 const args = process.argv.slice(2);
 const dir = args[0];
@@ -33,7 +38,7 @@ const ctx = await chromium.launchPersistentContext(profileDir, { channel: "chrom
 );
 const page = await ctx.newPage();
 
-const harvest = () => {
+const harvestNav = () => {
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
   const labelOf = (el) => clean(el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("data-tooltip") || el.innerText);
@@ -46,14 +51,8 @@ const harvest = () => {
     const tip = clean(el.closest("[title],[aria-label],[data-tooltip]")?.getAttribute("title") || el.closest("[data-tooltip]")?.getAttribute("data-tooltip") || "");
     return (label || tip) ? `${label || tip}${href ? ` (${href})` : ""}${inRail(el) ? " [rail]" : ""}` : "";
   }));
-  const headings = uniq([...document.querySelectorAll("h1, h2, h3")].filter(vis).map((el) => clean(el.innerText)).filter((t) => t.length < 90));
-  // Editors keep their controls in header bars and side panels, so nothing is
-  // excluded by landmark; only the left rail (x < 90) is reported separately.
-  const buttons = uniq([...document.querySelectorAll("button, [role='button'], a[href], [role='tab'], [role='menuitem']")].filter(vis).filter((el) => !inRail(el)).map(labelOf).filter((t) => t && t.length < 60));
-  const fields = uniq([...document.querySelectorAll("input, textarea, [contenteditable='true']")].filter(vis).map((el) => clean(el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.closest("label")?.innerText || "")).filter((t) => t && t.length < 60));
-  const dialogs = uniq([...document.querySelectorAll("[role='dialog'], [role='alertdialog']")].map((d) => clean(d.querySelector("h1,h2,h3,[id*='title']")?.innerText || d.getAttribute("aria-label") || "")));
   const tooltips = uniq([...document.querySelectorAll("[role='tooltip']")].map((el) => clean(el.innerText)));
-  return { title: document.title, nav, headings, buttons, fields, dialogs, tooltips };
+  return { nav, tooltips };
 };
 
 const screens = [];
@@ -76,11 +75,18 @@ for (const url of urls) {
     for (const t of texts) if (t.trim()) tips.add(`${t.trim()} (${(await el.getAttribute("href")) || "?"})`);
   }
   await page.mouse.move(600, 600);
-  const h = await page.evaluate(harvest);
-  h.railTooltips = [...tips];
-  h.url = page.url();
+  const { nav, tooltips } = await page.evaluate(harvestNav);
+  // Editors keep their controls in header bars and side panels, so nothing is
+  // excluded by landmark; only the left rail (x < 90) is reported separately.
+  const screen = await readPage(page, { max: 200, rail: false });
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+  const isField = (c) => /^(input|textarea|select)$/.test(c.tag) || /^(textbox|combobox|spinbutton|slider|checkbox|radio|switch)$/.test(c.role) || c.tag === "div";
+  const buttons = uniq(screen.controls.filter((c) => !isField(c)).map((c) => c.label).filter((t) => t && t.length < 60));
+  const fields = uniq(screen.controls.filter(isField).map(formatControl));
+  const dialogs = screen.overlays.filter((o) => /dialog/.test(o.kind)).map((o) => ({ title: o.title, controls: o.controls.map(formatControl) }));
+  const h = { title: screen.title, nav, headings: screen.headings, buttons, fields, dialogs, tooltips, railTooltips: [...tips], url: page.url() };
   screens.push(h);
-  console.log(`\n${h.url}\n  title: ${h.title}\n  headings: ${h.headings.join(" · ")}\n  rail tooltips: ${h.railTooltips.join(" · ") || "(none rendered)"}\n  nav: ${h.nav.slice(0, 20).join(" · ")}\n  buttons/links: ${h.buttons.slice(0, 60).join(" · ")}${h.fields.length ? `\n  fields: ${h.fields.join(" · ")}` : ""}${h.dialogs.filter(Boolean).length ? `\n  dialogs: ${h.dialogs.filter(Boolean).join(" · ")}` : ""}`);
+  console.log(`\n${h.url}\n  title: ${h.title}\n  headings: ${h.headings.join(" · ")}\n  rail tooltips: ${h.railTooltips.join(" · ") || "(none rendered)"}\n  nav: ${h.nav.slice(0, 20).join(" · ")}\n  buttons/links: ${h.buttons.slice(0, 60).join(" · ")}${h.fields.length ? `\n  fields: ${h.fields.slice(0, 30).join(" · ")}` : ""}${h.dialogs.map((d) => `\n  dialog "${d.title}":\n    ${d.controls.join("\n    ")}`).join("")}`);
 }
 await ctx.close();
 

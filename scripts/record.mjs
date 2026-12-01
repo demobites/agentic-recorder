@@ -18,6 +18,9 @@ import { ffmpeg as FFMPEG } from "./media-tools.mjs";
 // this take; a no-op everywhere else (the terminal flow, the cloud sandbox
 // copy that may not ship listen-event.mjs).
 const postEvent = await import("./listen-event.mjs").then((m) => m.postEvent).catch(() => async () => null);
+// THE EYES (1.50.0): a `select` step resolves its dropdown and option exactly as the dry run did (screen-read.mjs
+// sits beside this file once installed, under skill/scripts in the repository — the clock's own lookup, 1.30.2).
+const { openOptions, matchOption, LIST_SELECTOR } = await import("./screen-read.mjs").catch(() => import("../skill/scripts/screen-read.mjs"));
 
 const [, , outArg, storyArg] = process.argv;
 if (!outArg || !storyArg) {
@@ -58,7 +61,7 @@ function resolveHeader() {
 const { why: DESIGN_WHY, ...DESIGN } = resolveDesign();
 const { on: BROWSER_HEADER, why: HEADER_WHY } = resolveHeader();
 console.log(`viewport ${DESIGN.width}x${DESIGN.height} (${DESIGN_WHY}); browser header: ${BROWSER_HEADER ? "yes" : "no"} (${HEADER_WHY})`);
-const ACTIONS = new Set(["goto", "settle", "scroll", "click", "hover", "type", "expect"]);
+const ACTIONS = new Set(["goto", "settle", "scroll", "click", "hover", "type", "expect", "select"]);
 if (!Array.isArray(STORYBOARD.steps) || STORYBOARD.steps.length === 0) {
   console.error("Storyboard has no steps.");
   process.exit(2);
@@ -71,6 +74,7 @@ for (const [i, s] of STORYBOARD.steps.entries()) {
   if ((s.action === "click" || s.action === "hover") && !s.selector) { console.error(`${at}: ${s.action} needs selector`); process.exit(2); }
   if (s.action === "type" && (!s.selector || typeof s.text !== "string")) { console.error(`${at}: type needs selector and text`); process.exit(2); }
   if (s.action === "expect" && !s.selector) { console.error(`${at}: expect needs selector`); process.exit(2); }
+  if (s.action === "select" && (!s.selector || typeof s.option !== "string" || !s.option.trim())) { console.error(`${at}: select needs selector (the dropdown's trigger) and option (the option's text)`); process.exit(2); }
   // FRAMING (founder ruling 2026-09-27): `frame` is the director's word on the
   // step's camera — "close" (the auto subject box) or "wide" (the full frame,
   // the camera at 1.0). Absent = auto. Anything else is a typo, not a wish.
@@ -618,6 +622,39 @@ async function visibleTarget(selector, minY = 0, timeout = 15000) {
 }
 const visibleBox = async (selector, minY = 0, timeout = 15000) =>
   (await visibleTarget(selector, minY, timeout)).box;
+/** Is the clicked surface still there, under the point? Races 250 ms: a healthy evaluate returns in <50 ms, a
+ *  destroyed context hangs, and the hang IS the vanished verdict (press physics, founder 2026-08-09). */
+async function pressVerdict(el, x, y) {
+  try {
+    const r = await Promise.race([
+      new Promise((res) => setTimeout(() => res("__timeout__"), 250)),
+      el.evaluate((node, pt) => {
+        if (!node.isConnected) return false;
+        const r = node.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const st = getComputedStyle(node);
+        if (st.visibility === "hidden" || st.display === "none") return false;
+        // Still under the click point? (something may cover it now)
+        let hit = document.elementFromPoint(pt[0], pt[1]);
+        let guard = 0;
+        while (hit && hit.shadowRoot && guard++ < 5) {
+          const inner = hit.shadowRoot.elementFromPoint(pt[0], pt[1]);
+          if (!inner || inner === hit) break;
+          hit = inner;
+        }
+        return !!hit && (hit === node || node.contains(hit) || hit.contains(node));
+      }, [Math.round(x), Math.round(y)]),
+    ]);
+    return r === true;
+  } catch {
+    return false; // detached handle throws — the surface is gone
+  }
+}
+const unionBox = (a, b) => {
+  if (!a) return b; if (!b) return a;
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+};
 
 /** What appeared after a click. A click that opens something moves the subject
  *  somewhere else on screen — the menu below the button, the dialog in the
@@ -1156,31 +1193,7 @@ try {
         // menu to be gone), races 250ms (healthy evaluates return in <50ms; a
         // destroyed context HANGS, and the hang IS the vanished verdict), and
         // the verdict lands before the +450ms probe.
-        let surfaceSurvived = false;
-        try {
-          surfaceSurvived = await Promise.race([
-            new Promise((res) => setTimeout(() => res("__timeout__"), 250)),
-            el.evaluate((node, pt) => {
-            if (!node.isConnected) return false;
-            const r = node.getBoundingClientRect();
-            if (r.width === 0 || r.height === 0) return false;
-            const st = getComputedStyle(node);
-            if (st.visibility === "hidden" || st.display === "none") return false;
-            // Still under the click point? (something may cover it now)
-            let hit = document.elementFromPoint(pt[0], pt[1]);
-            let guard = 0;
-            while (hit && hit.shadowRoot && guard++ < 5) {
-              const inner = hit.shadowRoot.elementFromPoint(pt[0], pt[1]);
-              if (!inner || inner === hit) break;
-              hit = inner;
-            }
-            return !!hit && (hit === node || node.contains(hit) || hit.contains(node));
-            }, [Math.round(x), Math.round(y)]),
-          ]);
-          if (surfaceSurvived === "__timeout__") surfaceSurvived = false;
-        } catch {
-          surfaceSurvived = false; // detached handle throws — the surface is gone
-        }
+        const surfaceSurvived = await pressVerdict(el, x, y);
         mouseEvents[clickEventIndex].press = surfaceSurvived ? "full" : "down";
         rec.press = mouseEvents[clickEventIndex].press;
         await page.waitForTimeout(Math.max(0, early - 200 - 250));
@@ -1215,6 +1228,104 @@ try {
           }
         }
       }
+    } else if (step.action === "select") {
+      // A SELECT (1.50.0, founder 2026-12-01, "the heart and soul of what we're doing"): a dropdown set the way a
+      // hand sets it — the cursor flies to the trigger and presses, the list opens, the cursor flies to the option
+      // and presses, the trigger shows the chosen value. The resolution is the dry run's own (screen-read.mjs:
+      // openOptions, matchOption — exact, startsWith, contains), so what the probe resolved is what the camera
+      // clicks. Two flights: the clock (clock.mjs) counts it so.
+      const { box, el } = await visibleTarget(step.selector, step.minY ?? 0);
+      if (!box) throw new Error("no visible target for " + step.selector);
+      if (visibleTarget.lastWaitMs > 1500) {
+        rec.slow_content_ms = visibleTarget.lastWaitMs;
+        console.log(`SLOW CONTENT: step ${rec.n} waited ${(visibleTarget.lastWaitMs / 1000).toFixed(1)}s for its target — content was loading on camera. Judge the take; prefer a retake.`);
+      }
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const targetCursor = await cursorForElement(el);
+      const shotStart = t();
+      currentCursor = "arrow";
+      await glide(x, y);
+      const arrivalT = t();
+      rec.arrival = arrivalT; // narration anchors here (manifest.mjs) — so does the beat hold
+      currentCursor = targetCursor;
+      rec.cursor = currentCursor;
+      pushMouse("move", x, y);
+      rec.target = {
+        selector: step.selector,
+        x: Math.round(x / SUPERSAMPLE), y: Math.round(y / SUPERSAMPLE),
+        bbox: {
+          x: Math.round(box.x / SUPERSAMPLE), y: Math.round(box.y / SUPERSAMPLE),
+          w: Math.round(box.width / SUPERSAMPLE), h: Math.round(box.height / SUPERSAMPLE),
+        },
+      };
+      const stepWide = wantsWide(step);
+      landingPending = false;
+      await page.waitForTimeout(ms(step.dwell, DEFAULT_CLICK_DWELL));
+      await page.evaluate(([a, b]) => window.__recPulse?.(a, b), [x, y]);
+      await page.waitForTimeout(220);
+      rec.click_at = t();
+      const openIndex = mouseEvents.length;
+      pushMouse("click", x, y, "left");
+      await page.mouse.click(x, y);
+      const list = await openOptions(page, el, 2000);
+      // The trigger stays on screen while its list is open: a full press.
+      mouseEvents[openIndex].press = "full";
+      rec.press = "full";
+      if (!list.kind) throw new Error(`${describeTarget(step.selector)} opened no list to choose from`);
+      rec.options_seen = list.options.slice(0, 40);
+      const k = matchOption(list.options, step.option);
+      if (k < 0) {
+        await page.keyboard.press("Escape").catch(() => {});
+        throw new Error(`no option "${step.option}" in ${describeTarget(step.selector)} (it offers: ${list.options.join(" · ") || "nothing"})`);
+      }
+      // Shot one: the trigger, from arrival to the hand-over (the camera choreography law of the click branch).
+      const closeEnd = Math.max(t() + 0.3, rec.click_at + LANDING_PULL_OUT);
+      const glideWin = { t_start: Math.round(shotStart * 100) / 100, t_end: Math.round(arrivalT * 100) / 100 };
+      if (!stepWide) pushShot(userShotBox(step, box), Math.max(shotStart, arrivalT - 0.3), closeEnd, step.label ?? "select", { n: rec.n, glide: glideWin });
+      if (list.kind === "native") {
+        // A native <select>: the browser's own popup is not on the page's video; the value is set and the popup closed.
+        await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k }));
+        await page.keyboard.press("Escape").catch(() => {});
+        rec.pick_at = t();
+        rec.option = { text: list.options[k], native: true };
+      } else {
+        const opt = list.items[k];
+        await opt.scrollIntoViewIfNeeded().catch(() => {});
+        const ob = await opt.boundingBox().catch(() => null);
+        if (!ob) throw new Error(`the option "${list.options[k]}" of ${describeTarget(step.selector)} has no place on screen`);
+        const listBox = await page.locator(LIST_SELECTOR).last().boundingBox().catch(() => null);
+        const ox = ob.x + ob.width / 2, oy = ob.y + ob.height / 2;
+        const optCursor = await cursorForElement(opt);
+        const flight2 = t();
+        currentCursor = "arrow";
+        await glide(ox, oy);
+        const arrival2 = t();
+        currentCursor = optCursor;
+        pushMouse("move", ox, oy);
+        rec.option = {
+          text: list.options[k],
+          x: Math.round(ox / SUPERSAMPLE), y: Math.round(oy / SUPERSAMPLE),
+          bbox: { x: Math.round(ob.x / SUPERSAMPLE), y: Math.round(ob.y / SUPERSAMPLE), w: Math.round(ob.width / SUPERSAMPLE), h: Math.round(ob.height / SUPERSAMPLE) },
+        };
+        await page.waitForTimeout(350);
+        await page.evaluate(([a, b]) => window.__recPulse?.(a, b), [ox, oy]);
+        await page.waitForTimeout(220);
+        rec.pick_at = t();
+        const pickIndex = mouseEvents.length;
+        pushMouse("click", ox, oy, "left");
+        await page.mouse.click(ox, oy);
+        await page.waitForTimeout(200);
+        // An option destroys itself on the pick: press-down, no spring-back (press physics, founder 2026-08-09).
+        mouseEvents[pickIndex].press = (await pressVerdict(opt, ox, oy)) ? "full" : "down";
+        // Shot two: the open list with its trigger, from the hand-over to the pick.
+        if (!stepWide) pushShot(userShotBox(step, unionBox(box, listBox)), closeEnd, rec.pick_at + 0.4, `${step.label ?? "select"}, the list`, { n: rec.n, revealed: true, glide: { t_start: Math.round(flight2 * 100) / 100, t_end: Math.round(arrival2 * 100) / 100 } });
+      }
+      currentCursor = await cursorUnderPoint();
+      pushMouse("move", cx, cy);
+      await page.waitForTimeout(ms(step.after, DEFAULT_CLICK_AFTER));
+      // Shot three: the trigger with the chosen value, through the beat. A step framed wide is one wide shot.
+      if (stepWide) wideAfter = { tStart: Math.max(shotStart, arrivalT - 0.3), label: step.label ?? "select", extra: { n: rec.n } };
+      else pushShot(userShotBox(step, box), rec.pick_at + 0.4, t() + 0.3, `${step.label ?? "select"}, chosen`, { n: rec.n });
     } else if (step.action === "expect") {
       // PRECONDITION GATE (brand-kit incident, 2026-08-11): assert the page
       // is what the story assumes BEFORE any mutating click. Costs no camera

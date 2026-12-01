@@ -143,7 +143,7 @@ const explore = (from, lookingFor, depth) => {
   let res = null; try { res = JSON.parse(last.slice(7)); } catch { /* none */ }
   if (!res) return [{ type: "text", text: `Exploring failed: ${(child.stderr || "").trim().split("\n").pop() || "no result"}` }];
   const content = [];
-  const text = res.screens.map((sc, i) => `## Screen ${i + 1}: ${sc.title || sc.url}\n${sc.url}\nreached by: ${sc.how}${sc.dialog ? `\ndialog: ${sc.dialog}` : ""}\nheadings: ${sc.headings.join(" · ") || "(none)"}\ntabs: ${sc.tabs.join(" · ") || "(none)"}\nbuttons: ${sc.buttons.join(" · ") || "(none)"}${sc.fields.length ? `\nfields: ${sc.fields.join(" · ")}` : ""}\nnav: ${sc.nav.slice(0, 25).join(" · ") || "(none)"}`).join("\n\n");
+  const text = res.screens.map((sc, i) => `## Screen ${i + 1}: ${sc.title || sc.url}\n${sc.url}\nreached by: ${sc.how}${sc.dialog ? `\ndialog: ${sc.dialog}` : ""}\nheadings: ${sc.headings.join(" · ") || "(none)"}\ntabs: ${sc.tabs.join(" · ") || "(none)"}\nbuttons: ${sc.buttons.join(" · ") || "(none)"}${sc.fields.length ? `\nfields: ${sc.fields.join(" · ")}` : ""}${sc.controls?.length ? `\n${sc.dialog ? "the dialog's controls" : "controls"} (selectors: a button by button:has-text('…'), a combobox by [role=combobox][aria-label='…'], a field by its label with label:has-text('…') input; a dropdown is set with { action: "select", selector: <the combobox>, option: "<one of its options>" }):\n  ${sc.controls.join("\n  ")}` : ""}\nnav: ${sc.nav.slice(0, 25).join(" · ") || "(none)"}`).join("\n\n");
   content.push({ type: "text", text: `${text || "(no screens)"}${res.error ? `\n\n(stopped early: ${res.error})` : ""}\n\nScreenshots follow for the best matches, in that order.` });
   for (const sc of res.screens.slice(0, 3)) if (sc.shot && fs.existsSync(sc.shot)) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fs.readFileSync(sc.shot).toString("base64") } });
   return content;
@@ -156,7 +156,7 @@ const explore = (from, lookingFor, depth) => {
 const FOLD_MARGIN = 120;
 const FOLD_AT = 0.4;
 let lastProbe = null; // { key, geometry: { steps: [...] } }
-const cameraKey = (sb) => (sb?.steps || []).map((s) => [s.action, s.url || "", s.selector || "", typeof s.dy === "number" ? s.dy : ""].join("|")).join("\n");
+const cameraKey = (sb) => (sb?.steps || []).map((s) => [s.action, s.url || "", s.selector || "", s.option || "", typeof s.dy === "number" ? s.dy : ""].join("|")).join("\n");
 const probe = (sb) => {
   if (!sb || !Array.isArray(sb.steps)) return "storyboard with steps[] required";
   const file = path.join(dir, "probe.json");
@@ -200,7 +200,7 @@ const foldScrolls = (sb, geometry, dryRun = false) => {
   if (!dryRun && found.length) sb.steps = outSteps;
   return found;
 };
-const ACTIONS = new Set(["goto", "settle", "scroll", "click", "hover", "type", "expect"]);
+const ACTIONS = new Set(["goto", "settle", "scroll", "click", "hover", "type", "expect", "select"]);
 const validate = (sb) => {
   if (!sb || typeof sb !== "object") return "storyboard required";
   if (!Array.isArray(sb.steps) || !sb.steps.length) return "steps[] is empty";
@@ -210,6 +210,7 @@ const validate = (sb) => {
     if (!ACTIONS.has(s.action)) return `${at}: unknown action ${JSON.stringify(s.action)}`;
     if ((s.action === "click" || s.action === "hover" || s.action === "expect") && !s.selector) return `${at}: ${s.action} needs selector`;
     if (s.action === "type" && (!s.selector || typeof s.text !== "string")) return `${at}: type needs selector and text`;
+    if (s.action === "select" && (!s.selector || typeof s.option !== "string" || !s.option.trim())) return `${at}: select needs selector (the dropdown's trigger) and option (the option's text)`;
     if (s.action === "scroll" && typeof s.dy !== "number") return `${at}: scroll needs numeric dy`;
     if (s.frame !== undefined && s.frame !== "close" && s.frame !== "wide") return `${at}: frame must be close or wide`;
   }
