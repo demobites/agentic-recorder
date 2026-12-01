@@ -16,12 +16,25 @@
 // the report names the options it saw. A `type` step whose selector does not resolve but whose `label` names a
 // field is resolved from the field's <label>, and the selector it used is reported for the planner to copy.
 //
+// THE UNPRESSED SUBMIT (1.50.1, eval 2026-12-01: three dry runs of "Invite a teammate" had invited the address
+// three times before the take began, and the fourth run found Send invite greyed out). A dry run is a rehearsal on
+// the customer's live app: a click, a select or an Enter that SUBMITS is never pressed here. It is resolved,
+// hovered, measured and reported as `pointed (a submit: the take presses it, the dry run never does)`. A step
+// submits when the element is a button[type=submit] / input[type=submit] (or a button without a type inside a
+// form, the DOM default); or it sits inside a form or a dialog and its accessible name — or the step's `label` /
+// `on_screen` — starts with a committing verb (create, save, send, invite, add, delete, pay, …); or the planner
+// marked it `required: "submit"`. The dry run cannot see the screen after it, so the steps that follow are tried
+// with a short wait: a goto, a settle or a scroll runs as usual; a click, type, hover or select whose selector does
+// not resolve is reported as `not reached (after the unpressed submit)` — NOT a failure. The camera (record.mjs)
+// is untouched: the take presses submits for real, with the storyboard's cleanup. `pointed: true` keeps meaning
+// "hover only" for any step.
+//
 // THE SCROLL LAW (founder's take of 2026-10-18 jumped instead of scrolling):
 // every target reports its geometry back, the element's top and bottom in the
 // viewport at the moment of the probe and the viewport's height, so the
 // planner (plan.mjs) knows which targets sit below the fold and puts a scroll
 // step before each of them. The last line of stdout is machine-readable:
-//   RESULT { passed, viewport, steps: [{ step, action, selector, top, bottom, viewport, url }] }
+//   RESULT { passed, viewport, steps: [{ step, action, selector, top, bottom, viewport, url, submit? }], unpressed: [step…] }
 //
 //   node scripts/probe.mjs <storyboard.json>
 import fs from "node:fs";
@@ -81,6 +94,52 @@ const nowOnScreen = async (heading = "now on screen") => {
 };
 const opts = (xs) => (xs.length ? xs.join(" · ") : "(none)");
 
+// ── The unpressed submit ──────────────────────────────────────────────────
+const SUBMIT_NAME = /^(create|save|send|invite|add|submit|confirm|apply|publish|post|schedule|delete|remove|pay|export|upload|import|generate|start|finish|done|ok)\b/i;
+const SUBMIT_SCOPE = 'form, dialog, [role=dialog], [role=alertdialog], [aria-modal="true"]';
+const SUBMIT_NOTE = "pointed (a submit: the take presses it, the dry run never does)";
+/** The step's own words say it commits: `label` or `on_screen` starts with a committing verb (after "click"/"press"). */
+const saysSubmit = (s) => [s.label, s.on_screen].find((t) => typeof t === "string" && SUBMIT_NAME.test(t.trim().replace(/^(click|press|hit|tap|then|the)\s+/i, "")));
+/** What the element is, for the submit rule: a submit control, inside a form / a dialog, its accessible name. */
+const submitFacts = (el) => el.evaluate((node, scope) => {
+  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
+  const tag = node.tagName.toLowerCase();
+  const type = (node.getAttribute("type") || "").toLowerCase();
+  const control = (tag === "button" && (type === "submit" || (!type && !!node.form))) || (tag === "input" && (type === "submit" || type === "image"));
+  const byId = (ids) => (ids || "").split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map((e) => clean(e.innerText || e.textContent)).join(" ");
+  const field = tag === "input" || tag === "textarea";
+  const name = clean(node.getAttribute("aria-label")) || byId(node.getAttribute("aria-labelledby"))
+    || (field ? clean(node.closest("label")?.innerText) || clean(node.getAttribute("placeholder")) || clean(node.getAttribute("name")) : clean(node.innerText) || clean(node.value))
+    || clean(node.getAttribute("title"));
+  const form = node.closest("form");
+  const search = !!(form && (form.getAttribute("role") === "search" || tag === "input" && type === "search"));
+  return { control, inForm: !!form, inScope: !!node.closest(scope), search, name: name.slice(0, 80) };
+}, SUBMIT_SCOPE).catch(() => null);
+/** Why pressing this element would submit, or "" when the dry run may press it. */
+const submitReason = async (el, s) => {
+  if (s.required === "submit") return 'marked required: "submit"';
+  const f = await submitFacts(el);
+  if (!f) return "";
+  if (f.control) return `a submit button${f.name ? ` "${f.name}"` : ""}`;
+  if (f.inScope && SUBMIT_NAME.test(f.name)) return `"${f.name}" inside ${f.inForm ? "a form" : "a dialog"}`;
+  const said = f.inScope && saysSubmit(s);
+  if (said) return `the step says "${said.trim().slice(0, 60)}" inside ${f.inForm ? "a form" : "a dialog"}`;
+  return "";
+};
+/** Why Enter in this field would submit (the form's implicit submission), or "". A search field is not a submit. */
+const enterReason = async (el, s) => {
+  if (s.required === "submit") return 'marked required: "submit"';
+  const f = await submitFacts(el);
+  if (!f || f.search) return "";
+  if (f.inForm) return `Enter submits the form${f.name ? ` ("${f.name}")` : ""}`;
+  const said = f.inScope && saysSubmit(s);
+  return said ? `the step says "${said.trim().slice(0, 60)}" inside a dialog` : "";
+};
+let unpressed = null; // { step, selector } of the last submit the dry run left alone; cleared by a goto
+const unpressedSteps = [];
+const leaveUnpressed = (n, selector) => { unpressed = { step: n, selector }; unpressedSteps.push(n); const g = geometry.at(-1); if (g && g.step === n) g.submit = true; };
+const notReached = (n, s) => out(`step ${n} ${s.action} ${JSON.stringify(s.selector)}: not reached (after the unpressed submit at step ${unpressed.step}) — the dry run never sees the screen behind ${JSON.stringify(unpressed.selector)}; the take will`);
+
 const started = Date.now();
 for (const [i, s] of steps.entries()) {
   if (Date.now() - started > 150000) { out(`step ${i + 1}: not reached (the probe ran out of time)`); failed = true; break; }
@@ -89,6 +148,7 @@ for (const [i, s] of steps.entries()) {
     if (s.action === "goto") {
       await page.goto(s.url, { waitUntil: "networkidle", timeout: 45000 }).catch(() => page.goto(s.url, { waitUntil: "load", timeout: 45000 }));
       await page.waitForTimeout(1500);
+      unpressed = null; // a fresh page: the dry run sees again
       out(`step ${n} goto ${s.url}: ok — "${(await page.title().catch(() => "")).slice(0, 80)}" at ${page.url()}`);
       await nowOnScreen();
     } else if (s.action === "settle") {
@@ -100,7 +160,8 @@ for (const [i, s] of steps.entries()) {
       out(`step ${n} scroll ${s.dy}: ok`);
       await nowOnScreen();
     } else if (s.action === "click" || s.action === "hover" || s.action === "expect" || s.action === "type" || s.action === "select") {
-      let hit = await visible(s.selector, s.minY);
+      // Behind an unpressed submit the screen is the one before it: a short wait, and a miss is no failure.
+      let hit = await visible(s.selector, s.minY, unpressed ? 2500 : 8000);
       let used = s.selector;
       // A field named only by its <label>: resolve the type step from the label's words (the Threshold input of
       // 2026-12-01 had no id, name, placeholder or aria-label).
@@ -111,6 +172,7 @@ for (const [i, s] of steps.entries()) {
       const el = hit?.el ?? null;
       const geo = hit ? place(n, { ...s, selector: used }, hit.box) : "";
       if (!el) {
+        if (unpressed) { notReached(n, s); continue; }
         out(`step ${n} ${s.action} ${JSON.stringify(s.selector)}: NOT FOUND on ${page.url()}`);
         await nowOnScreen("visible controls here");
         failed = true;
@@ -118,7 +180,14 @@ for (const [i, s] of steps.entries()) {
         break;
       }
       const resolvedBy = used !== s.selector ? ` — resolved by its label as ${JSON.stringify(used)}: copy that selector into the step` : "";
-      if (s.action === "click" && s.pointed !== true) {
+      const submit = s.action === "click" && s.pointed !== true ? await submitReason(el, s) : "";
+      if (submit) {
+        // THE UNPRESSED SUBMIT: hovered and measured, never pressed; the screen behind it is the take's to see.
+        await el.hover().catch(() => {});
+        await page.waitForTimeout(400);
+        leaveUnpressed(n, s.selector);
+        out(`step ${n} click ${JSON.stringify(s.selector)}: ${SUBMIT_NOTE}${geo} — ${submit}; the screen after it is not seen in a dry run`);
+      } else if (s.action === "click" && s.pointed !== true) {
         await el.hover().catch(() => {});
         await el.click({ timeout: 8000 });
         await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000));
@@ -145,6 +214,17 @@ for (const [i, s] of steps.entries()) {
           failed = true;
           break;
         }
+        // A menu item that commits (Delete, Send, Remove…) or an option the planner marked `required: "submit"`
+        // is pointed at, never pressed: a listbox or a native select only chooses a value and is pressed as usual.
+        const menuItem = list.kind === "list" && SUBMIT_NAME.test(list.options[k]) ? await list.items[k].evaluate((node) => !!node.closest("[role=menu], [role=menuitem]")).catch(() => false) : false;
+        if (s.required === "submit" || menuItem) {
+          if (list.kind !== "native") await list.items[k].hover().catch(() => {});
+          await page.waitForTimeout(400);
+          await page.keyboard.press("Escape").catch(() => {});
+          leaveUnpressed(n, s.selector);
+          out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(list.options[k])}: ${SUBMIT_NOTE}${geo} — options: ${opts(list.options)}; the screen after it is not seen in a dry run`);
+          continue;
+        }
         if (list.kind === "native") { await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k })); await page.keyboard.press("Escape").catch(() => {}); }
         else await list.items[k].click({ timeout: 8000 });
         await page.waitForTimeout(Math.min(ms(s.after, 1200), 4000));
@@ -154,6 +234,13 @@ for (const [i, s] of steps.entries()) {
         if (s.clear) await el.fill("");
         await el.click({ timeout: 8000 }).catch(() => {});
         await el.type(String(s.text), { delay: 10 });
+        // Enter in a form's field is the form's submit: typed, Enter left to the take.
+        const enter = s.enter ? await enterReason(el, s) : "";
+        if (enter) {
+          leaveUnpressed(n, s.selector);
+          out(`step ${n} type into ${JSON.stringify(s.selector)}: typed, Enter ${SUBMIT_NOTE}${geo}${resolvedBy} — ${enter}; the screen after it is not seen in a dry run`);
+          continue;
+        }
         if (s.enter) { await page.keyboard.press("Enter"); await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000)); }
         out(`step ${n} type into ${JSON.stringify(s.selector)}: ok${geo}${resolvedBy} — now at ${page.url()}`);
         await nowOnScreen();
@@ -175,7 +262,8 @@ for (const [i, s] of steps.entries()) {
     break;
   }
 }
-out(failed ? "PROBE FAILED: fix the steps above and probe again." : `PROBE PASSED: ${steps.length} steps resolved.`);
-console.log("RESULT " + JSON.stringify({ passed: !failed, viewport: VIEWPORT, steps: geometry }));
+const left = unpressedSteps.length ? ` ${unpressedSteps.length} submit${unpressedSteps.length === 1 ? "" : "s"} left unpressed (step ${unpressedSteps.join(", ")}): the take presses ${unpressedSteps.length === 1 ? "it" : "them"}.` : "";
+out(failed ? "PROBE FAILED: fix the steps above and probe again." : `PROBE PASSED: ${steps.length} steps resolved.${left}`);
+console.log("RESULT " + JSON.stringify({ passed: !failed, viewport: VIEWPORT, steps: geometry, unpressed: unpressedSteps }));
 await ctx.close();
 process.exit(failed ? 1 : 0);
