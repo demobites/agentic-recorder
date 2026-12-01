@@ -419,7 +419,8 @@ const step = async (name, args, what) => {
 const sb = JSON.parse(fs.readFileSync(sbFile, "utf8"));
 if (Array.isArray(sb.prep) && sb.prep.length) await step("cleanup.mjs", [dir, "--prep"], "Preparing the data");
 await step("record.mjs", [dir, sbFile], "Recording");
-if (Array.isArray(sb.cleanup) && sb.cleanup.length) await step("cleanup.mjs", [dir], "Putting the data back");
+const declaresUndo = (Array.isArray(sb.cleanup) && sb.cleanup.length) || (Array.isArray(sb.steps) && sb.steps.some((s) => Array.isArray(s.undo) && s.undo.length)); // a step's undo[] (1.50.3) is cleanup too
+if (declaresUndo) await step("cleanup.mjs", [dir], "Putting the data back");
 await step("trim.mjs", [dir], "Trimming the take");
 await step("calibrate.mjs", [dir], "Measuring the take");
 await step("manifest.mjs", [dir], "Packing the take");

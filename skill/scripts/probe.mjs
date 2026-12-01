@@ -29,22 +29,24 @@
 // is untouched: the take presses submits for real, with the storyboard's cleanup. `pointed: true` keeps meaning
 // "hover only" for any step.
 //
-// THE SCREEN BEHIND A SUBMIT (1.50.2, eval 2026-12-01: "After Create report, does the app open the new report by
-// itself, or return to the list?", "I couldn't see what Save view opens"). A submit IS pressed in the dry run when
-// the storyboard says how to undo what it makes: the step carries `undo: [steps]` (the same step shapes — goto,
-// click, select, type, press, expect, absent, wait) or the storyboard declares `cleanup[]` (cleanup.mjs's shape, run
-// once for every submit without an undo of its own). After the LAST step the probe performs the undo steps, each
-// reported, so the app is left as it was; a submit with no undo stays pointed as in 1.50.1. `now on screen` after
-// a pressed submit shows the landing — the new report page, the list with the new row — which is what the planner
-// asked for. When an undo step fails the probe says so loudly (`UNDO FAILED at step N … the app may hold what step
-// N made`) and still ends PASSED or FAILED on the main steps; the RESULT line carries `pressed` and `undo`.
+// NEVER PRESSED, FULL STOP (1.50.3). 1.50.2 let the dry run PRESS a submit whose step carried `undo: [steps]` (or
+// whose storyboard declared `cleanup[]`) and undo it afterwards. Three eval runs showed the undo seldom restores the
+// app whole — a pending invite stayed, a checklist kept its progress, reports, alerts, views and schedules piled up
+// across the three dry runs of ONE job, since the job's browser context persists between probes — and the planner
+// then asked the person about the leftovers. On a customer's live product that is unacceptable. So: a submit is
+// ALWAYS `pointed (a submit: the take presses it, the dry run never does)`. A step's `undo[]` and the storyboard's
+// `cleanup[]` are NOT executed here; they are VALIDATED — each step's shape (a known action, its fields) and each
+// selector's form (Playwright parses it; nothing is resolved, the thing does not exist yet) — and reported as
+// `undo declared for step N: K steps (run by the take after the recording, never by the dry run)`; the take's
+// cleanup.mjs runs the steps' undo[] (last step first) and then cleanup[] once the camera is off. A malformed undo
+// step fails the probe, so the planner fixes it before the take.
 //
 // THE SCROLL LAW (founder's take of 2026-10-18 jumped instead of scrolling):
 // every target reports its geometry back, the element's top and bottom in the
 // viewport at the moment of the probe and the viewport's height, so the
 // planner (plan.mjs) knows which targets sit below the fold and puts a scroll
 // step before each of them. The last line of stdout is machine-readable:
-//   RESULT { passed, viewport, steps: [{ step, action, selector, top, bottom, viewport, url, submit?, pressed? }], unpressed: [step…], pressed: [step…], undo: "ok" | "failed" | "none" }
+//   RESULT { passed, viewport, steps: [{ step, action, selector, top, bottom, viewport, url, submit? }], unpressed: [step…], undoDeclared: [step…], cleanup: K }
 //
 //   node scripts/probe.mjs <storyboard.json>
 import fs from "node:fs";
@@ -115,7 +117,9 @@ const opts = (xs) => (xs.length ? xs.join(" · ") : "(none)");
 // ── The unpressed submit ──────────────────────────────────────────────────
 const SUBMIT_NAME = /^(create|save|send|invite|add|submit|confirm|apply|publish|post|schedule|delete|remove|pay|export|upload|import|generate|start|finish|done|ok)\b/i;
 const SUBMIT_SCOPE = 'form, dialog, [role=dialog], [role=alertdialog], [aria-modal="true"]';
-const SUBMIT_NOTE = "pointed (a submit with no undo: the take presses it, the dry run never does — give the step undo: [steps] or the storyboard cleanup[] and the dry run presses it, looks, and undoes it)";
+const SUBMIT_NOTE = "pointed (a submit: the take presses it, the dry run never does)";
+/** A step that declares its undo says it commits: pointed, whatever the element looks like (1.50.3). */
+const hasUndo = (s) => Array.isArray(s.undo) && s.undo.length > 0;
 /** The step's own words say it commits: `label` or `on_screen` starts with a committing verb (after "click"/"press"). */
 const saysSubmit = (s) => [s.label, s.on_screen].find((t) => typeof t === "string" && SUBMIT_NAME.test(t.trim().replace(/^(click|press|hit|tap|then|the)\s+/i, "")));
 /** What the element is, for the submit rule: a submit control, inside a form / a dialog, its accessible name. */
@@ -137,85 +141,62 @@ const submitFacts = (el) => el.evaluate((node, scope) => {
 const submitReason = async (el, s) => {
   if (s.required === "submit") return 'marked required: "submit"';
   const f = await submitFacts(el);
-  if (!f) return "";
-  if (f.control) return `a submit button${f.name ? ` "${f.name}"` : ""}`;
-  if (f.inScope && SUBMIT_NAME.test(f.name)) return `"${f.name}" inside ${f.inForm ? "a form" : "a dialog"}`;
-  const said = f.inScope && saysSubmit(s);
+  if (f?.control) return `a submit button${f.name ? ` "${f.name}"` : ""}`;
+  if (f?.inScope && SUBMIT_NAME.test(f.name)) return `"${f.name}" inside ${f.inForm ? "a form" : "a dialog"}`;
+  const said = f?.inScope && saysSubmit(s);
   if (said) return `the step says "${said.trim().slice(0, 60)}" inside ${f.inForm ? "a form" : "a dialog"}`;
-  return "";
+  return hasUndo(s) ? "the step declares undo[]" : "";
 };
 /** Why Enter in this field would submit (the form's implicit submission), or "". A search field is not a submit. */
 const enterReason = async (el, s) => {
   if (s.required === "submit") return 'marked required: "submit"';
   const f = await submitFacts(el);
-  if (!f || f.search) return "";
-  if (f.inForm) return `Enter submits the form${f.name ? ` ("${f.name}")` : ""}`;
-  const said = f.inScope && saysSubmit(s);
-  return said ? `the step says "${said.trim().slice(0, 60)}" inside a dialog` : "";
+  if (f && !f.search && f.inForm) return `Enter submits the form${f.name ? ` ("${f.name}")` : ""}`;
+  const said = f && !f.search && f.inScope && saysSubmit(s);
+  if (said) return `the step says "${said.trim().slice(0, 60)}" inside a dialog`;
+  return hasUndo(s) ? "the step declares undo[]" : "";
 };
 let unpressed = null; // { step, selector } of the last submit the dry run left alone; cleared by a goto
 const unpressedSteps = [];
 const leaveUnpressed = (n, selector) => { unpressed = { step: n, selector }; unpressedSteps.push(n); const g = geometry.at(-1); if (g && g.step === n) g.submit = true; };
 const notReached = (n, s) => out(`step ${n} ${s.action} ${JSON.stringify(s.selector)}: not reached (after the unpressed submit at step ${unpressed.step}) — the dry run never sees the screen behind ${JSON.stringify(unpressed.selector)}; the take will`);
 
-// ── The screen behind a submit (1.50.2): pressed when the storyboard says how to undo it ──────────────────
-const pressed = []; // { step, name, undo: { how, steps | null } } — steps null = the storyboard's cleanup[]
-/** How this submit is undone, or null: the step's own `undo: [steps]`, else the storyboard's `cleanup[]`. */
-const undoOf = (s) => (Array.isArray(s.undo) && s.undo.length ? { how: "its undo steps", steps: s.undo } : Array.isArray(sb.cleanup) && sb.cleanup.length ? { how: "the storyboard's cleanup[]", steps: null } : null);
-const markPressed = (n, name, undo) => { pressed.push({ step: n, name, undo }); const g = geometry.at(-1); if (g && g.step === n) { g.submit = true; g.pressed = true; } };
-const pressedNote = (n, u) => `PRESSED (a submit; ${u.how} run after the last step)`;
-const gone = async (selector, timeout = 8000) => { const deadline = Date.now() + timeout; while (Date.now() < deadline) { if (!(await visible(selector, 0, 300))) return true; await page.waitForTimeout(250); } return false; };
-/** One undo step, performed for real (a Delete here IS pressed: that is the point). Returns true when it held. */
-const runUndo = async (st, tag) => {
-  const sel = JSON.stringify(st.selector ?? st.url ?? st.key ?? "");
-  try {
-    if (st.action === "goto") { await page.goto(st.url, { waitUntil: "load", timeout: 45000 }); await page.waitForTimeout(Math.min(ms(st.after, 1500), 4000)); out(`${tag} goto ${st.url}: ok — at ${page.url()}`); return true; }
-    if (st.action === "wait" || st.action === "settle") { await page.waitForTimeout(Math.min(ms(st.ms, 1000), 4000)); out(`${tag} ${st.action}: ok`); return true; }
-    if (st.action === "press") { await page.keyboard.press(st.key || "Escape"); await page.waitForTimeout(Math.min(ms(st.after, 600), 4000)); out(`${tag} press ${st.key || "Escape"}: ok`); return true; }
-    if (st.action === "scroll") { await page.mouse.wheel(0, st.dy || 0); await page.waitForTimeout(600); out(`${tag} scroll ${st.dy}: ok`); return true; }
-    if (st.action === "absent") { const ok = await gone(st.selector); out(`${tag} absent ${sel}: ${ok ? "ok (not visible)" : "STILL VISIBLE"}`); return ok; }
-    if (!/^(click|hover|type|select|expect)$/.test(st.action)) { out(`${tag}: unknown action ${JSON.stringify(st.action)}`); return false; }
-    let hit = await visible(st.selector, st.minY, 8000);
-    if (!hit && st.action === "type" && typeof st.label === "string" && st.label.trim()) { const alt = await selectorByLabel(page, st.label.trim()); if (alt) hit = await visible(alt, st.minY, 2000); }
-    if (!hit) { out(`${tag} ${st.action} ${sel}: NOT FOUND on ${page.url()}`); await nowOnScreen("visible controls here"); return false; }
-    const el = hit.el;
-    if (st.action === "expect") { out(`${tag} expect ${sel}: ok (visible)`); return true; }
-    if (st.action === "hover") { await el.hover(); await page.waitForTimeout(400); out(`${tag} hover ${sel}: ok`); return true; }
-    if (st.action === "click") { await el.hover().catch(() => {}); await el.click({ timeout: 8000 }); await page.waitForTimeout(Math.min(ms(st.after, 1200), 4000)); if (st.waitLoad) await page.waitForLoadState("load").catch(() => {}); out(`${tag} click ${sel}: ok — now at ${page.url()}`); return true; }
-    if (st.action === "type") { if (st.clear) await el.fill(""); await el.click({ timeout: 8000 }).catch(() => {}); await el.type(String(st.text ?? ""), { delay: 10 }); if (st.enter) await page.keyboard.press("Enter"); await page.waitForTimeout(Math.min(ms(st.after, 600), 4000)); out(`${tag} type into ${sel}: ok`); return true; }
-    // select
-    await el.click({ timeout: 8000 });
-    const list = await openOptions(page, el, 2000);
-    const k = list.kind ? matchOption(list.options, st.option) : -1;
-    if (k < 0) { out(`${tag} select ${sel} → ${JSON.stringify(st.option)}: ${list.kind ? "NO OPTION MATCHES" : "NO LIST OPENED"} — options: ${opts(list.options)}`); await page.keyboard.press("Escape").catch(() => {}); return false; }
-    if (list.kind === "native") { await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k })); await page.keyboard.press("Escape").catch(() => {}); } else await list.items[k].click({ timeout: 8000 });
-    await page.waitForTimeout(Math.min(ms(st.after, 1200), 4000));
-    out(`${tag} select ${sel} → ${JSON.stringify(list.options[k])}: ok`);
-    return true;
-  } catch (e) { out(`${tag} ${st.action} ${sel}: FAILED — ${String(e.message).split("\n")[0].slice(0, 160)}`); return false; }
+// ── The undo is declared, never run (1.50.3) ─────────────────────────────────────────────────────────────
+// A submit's `undo[]` and the storyboard's `cleanup[]` are validated for shape and reported; cleanup.mjs runs them
+// after the take. Nothing here touches the app.
+const UNDO_ACTIONS = /^(goto|click|hover|type|select|press|expect|absent|wait|settle|scroll)$/;
+const NEEDS_SELECTOR = /^(click|hover|type|select|expect|absent)$/;
+const undoDeclared = []; // steps whose undo[] was declared
+/** Playwright parses the selector (an unknown engine or an unbalanced token throws); nothing is resolved or waited for. */
+const wellFormed = async (sel) => { try { await page.locator(sel).count(); return ""; } catch (e) { return String(e.message).split("\n")[0].slice(0, 120); } };
+/** Why this undo/cleanup step is malformed, or "". */
+const stepProblem = async (st) => {
+  if (!st || typeof st !== "object") return "not an object";
+  if (!UNDO_ACTIONS.test(st.action || "")) return `unknown action ${JSON.stringify(st.action)}`;
+  if (st.action === "goto" && !/^[a-z][a-z0-9+.-]*:\/\//i.test(st.url || "")) return "goto needs an absolute url";
+  if (NEEDS_SELECTOR.test(st.action)) {
+    if (typeof st.selector !== "string" || !st.selector.trim()) return `${st.action} needs a selector`;
+    const bad = await wellFormed(st.selector);
+    if (bad) return `selector ${JSON.stringify(st.selector)} is not a Playwright selector — ${bad}`;
+  }
+  if (st.action === "select" && (typeof st.option !== "string" || !st.option.trim())) return "select needs an option";
+  if (st.action === "type" && typeof st.text !== "string") return "type needs a text";
+  return "";
 };
-/** After the last step: every pressed submit's undo, last pressed first; then cleanup[] once, with checks.after. */
-const undoAll = async () => {
-  if (!pressed.length) return "none";
-  let ok = true;
-  const loud = (pr, k, st) => { ok = false; out(`UNDO FAILED at step ${pr.step} (undo ${k}: ${st.action} ${JSON.stringify(st.selector ?? st.url ?? "")}): the app may hold what step ${pr.step} (${pr.name}) made by this dry run — undo it by hand or fix the undo steps`); };
-  for (const pr of [...pressed].reverse()) {
-    if (!pr.undo.steps) continue;
-    out(`undo of step ${pr.step} (${pr.name}):`);
-    for (const [i, st] of pr.undo.steps.entries()) if (!(await runUndo(st, `  undo ${pr.step}.${i + 1}`))) { loud(pr, i + 1, st); break; }
-  }
-  const byCleanup = pressed.filter((pr) => !pr.undo.steps);
-  if (byCleanup.length) {
-    out(`cleanup[] (undoes step ${byCleanup.map((pr) => pr.step).join(", ")}):`);
-    let held = true;
-    for (const [i, st] of sb.cleanup.entries()) if (!(await runUndo(st, `  cleanup ${i + 1}`))) { if (st.required === false) { out(`  cleanup ${i + 1}: optional, going on`); continue; } held = false; loud(byCleanup[0], i + 1, st); break; }
-    const checks = Array.isArray(sb.checks?.after) ? sb.checks.after : [];
-    for (const [i, st] of checks.entries()) if (!(await runUndo(st, `  check ${i + 1}`))) { held = false; out(`UNDO CHECK FAILED (checks.after ${i + 1}): the app may hold what step ${byCleanup.map((pr) => pr.step).join(", ")} made by this dry run`); }
-    if (held) out(`  cleanup[] done: the app is as it was`);
-  }
-  if (ok && !byCleanup.length) out(`undo done: the app is as it was`);
-  await nowOnScreen("now on screen (after the undo)");
-  return ok ? "ok" : "failed";
+/** Validates a list of undo/cleanup steps; prints the declared line; a malformed step fails the probe. */
+const declare = async (list, what, who) => {
+  const problems = [];
+  for (const [i, st] of list.entries()) { const why = await stepProblem(st); if (why) problems.push(`${who}${i + 1}: ${why}`); }
+  out(`${what}: ${list.length} step${list.length === 1 ? "" : "s"} (run by the take after the recording, never by the dry run)${problems.length ? `\n  MALFORMED — ${problems.join("; ")} — fix ${problems.length === 1 ? "it" : "them"} and probe again` : ""}`);
+  if (problems.length) failed = true;
+};
+const declareUndo = async (n, s) => { if (Array.isArray(s.undo) && s.undo.length) { undoDeclared.push(n); await declare(s.undo, `undo declared for step ${n}`, `undo ${n}.`); } };
+const declareCleanup = async () => {
+  const cleanup = Array.isArray(sb.cleanup) ? sb.cleanup : [];
+  if (cleanup.length) await declare(cleanup, "cleanup[] declared", "cleanup ");
+  const checks = Array.isArray(sb.checks?.after) ? sb.checks.after : [];
+  if (checks.length) await declare(checks, "checks.after declared", "check ");
+  return cleanup.length;
 };
 
 const started = Date.now();
@@ -259,22 +240,13 @@ for (const [i, s] of steps.entries()) {
       }
       const resolvedBy = used !== s.selector ? ` — resolved by its label as ${JSON.stringify(used)}: copy that selector into the step` : "";
       const submit = s.action === "click" && s.pointed !== true ? await submitReason(el, s) : "";
-      const undo = submit ? undoOf(s) : null;
-      if (submit && undo) {
-        // THE SCREEN BEHIND A SUBMIT: the storyboard says how to undo it, so the dry run presses it and looks.
-        await el.hover().catch(() => {});
-        await el.click({ timeout: 8000 });
-        await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000));
-        if (s.waitLoad) await page.waitForLoadState("load").catch(() => {});
-        markPressed(n, submit, undo);
-        out(`step ${n} click ${JSON.stringify(s.selector)}: ${pressedNote(n, undo)}${geo} — ${submit} — now at ${page.url()}`);
-        await nowOnScreen();
-      } else if (submit) {
+      if (submit) {
         // THE UNPRESSED SUBMIT: hovered and measured, never pressed; the screen behind it is the take's to see.
         await el.hover().catch(() => {});
         await page.waitForTimeout(400);
         leaveUnpressed(n, s.selector);
         out(`step ${n} click ${JSON.stringify(s.selector)}: ${SUBMIT_NOTE}${geo} — ${submit}; the screen after it is not seen in a dry run`);
+        await declareUndo(n, s);
       } else if (s.action === "click" && s.pointed !== true) {
         await el.hover().catch(() => {});
         await el.click({ timeout: 8000 });
@@ -302,23 +274,22 @@ for (const [i, s] of steps.entries()) {
           failed = true;
           break;
         }
-        // A menu item that commits (Delete, Send, Remove…) or an option the planner marked `required: "submit"`
-        // is pointed at, never pressed: a listbox or a native select only chooses a value and is pressed as usual.
+        // A menu item that commits (Delete, Send, Remove…), an option the planner marked `required: "submit"` or
+        // one whose step declares undo[] is pointed at, never pressed: a listbox or a native select only chooses a value and is pressed as usual.
         const menuItem = list.kind === "list" && SUBMIT_NAME.test(list.options[k]) ? await list.items[k].evaluate((node) => !!node.closest("[role=menu], [role=menuitem]")).catch(() => false) : false;
-        const menuUndo = s.required === "submit" || menuItem ? undoOf(s) : null;
-        if ((s.required === "submit" || menuItem) && !menuUndo) {
+        if (s.required === "submit" || hasUndo(s) || menuItem) {
           if (list.kind !== "native") await list.items[k].hover().catch(() => {});
           await page.waitForTimeout(400);
           await page.keyboard.press("Escape").catch(() => {});
           leaveUnpressed(n, s.selector);
           out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(list.options[k])}: ${SUBMIT_NOTE}${geo} — options: ${opts(list.options)}; the screen after it is not seen in a dry run`);
+          await declareUndo(n, s);
           continue;
         }
         if (list.kind === "native") { await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k })); await page.keyboard.press("Escape").catch(() => {}); }
         else await list.items[k].click({ timeout: 8000 });
         await page.waitForTimeout(Math.min(ms(s.after, 1200), 4000));
-        if (menuUndo) markPressed(n, `menu item "${list.options[k]}"`, menuUndo);
-        out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(list.options[k])}: ${menuUndo ? pressedNote(n, menuUndo) : "ok"}${geo} — options: ${opts(list.options)}`);
+        out(`step ${n} select ${JSON.stringify(s.selector)} → ${JSON.stringify(list.options[k])}: ok${geo} — options: ${opts(list.options)}`);
         await nowOnScreen();
       } else if (s.action === "type") {
         if (s.clear) await el.fill("");
@@ -326,18 +297,10 @@ for (const [i, s] of steps.entries()) {
         await el.type(String(s.text), { delay: 10 });
         // Enter in a form's field is the form's submit: typed, Enter left to the take.
         const enter = s.enter ? await enterReason(el, s) : "";
-        const enterUndo = enter ? undoOf(s) : null;
-        if (enter && enterUndo) {
-          await page.keyboard.press("Enter");
-          await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000));
-          markPressed(n, `Enter in ${JSON.stringify(s.selector)}`, enterUndo);
-          out(`step ${n} type into ${JSON.stringify(s.selector)}: typed, Enter ${pressedNote(n, enterUndo)}${geo}${resolvedBy} — ${enter} — now at ${page.url()}`);
-          await nowOnScreen();
-          continue;
-        }
         if (enter) {
           leaveUnpressed(n, s.selector);
           out(`step ${n} type into ${JSON.stringify(s.selector)}: typed, Enter ${SUBMIT_NOTE}${geo}${resolvedBy} — ${enter}; the screen after it is not seen in a dry run`);
+          await declareUndo(n, s);
           continue;
         }
         if (s.enter) { await page.keyboard.press("Enter"); await page.waitForTimeout(Math.min(ms(s.after, 1500), 4000)); }
@@ -361,10 +324,9 @@ for (const [i, s] of steps.entries()) {
     break;
   }
 }
-const undo = await undoAll();
+const cleanupCount = await declareCleanup();
 const left = unpressedSteps.length ? ` ${unpressedSteps.length} submit${unpressedSteps.length === 1 ? "" : "s"} left unpressed (step ${unpressedSteps.join(", ")}): the take presses ${unpressedSteps.length === 1 ? "it" : "them"}.` : "";
-const did = pressed.length ? ` ${pressed.length} submit${pressed.length === 1 ? "" : "s"} pressed (step ${pressed.map((pr) => pr.step).join(", ")}) and ${undo === "ok" ? "undone" : "NOT undone — UNDO FAILED, see above"}.` : "";
-out(failed ? `PROBE FAILED: fix the steps above and probe again.${did}` : `PROBE PASSED: ${steps.length} steps resolved.${left}${did}`);
-console.log("RESULT " + JSON.stringify({ passed: !failed, viewport: VIEWPORT, steps: geometry, unpressed: unpressedSteps, pressed: pressed.map((pr) => pr.step), undo }));
+out(failed ? `PROBE FAILED: fix the steps above and probe again.` : `PROBE PASSED: ${steps.length} steps resolved.${left}`);
+console.log("RESULT " + JSON.stringify({ passed: !failed, viewport: VIEWPORT, steps: geometry, unpressed: unpressedSteps, undoDeclared, cleanup: cleanupCount }));
 await ctx.close();
 process.exit(failed ? 1 : 0);

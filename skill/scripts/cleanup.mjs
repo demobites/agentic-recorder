@@ -2,7 +2,11 @@
 // to its end, and every take returns the workspace to its initial state).
 //
 //   node cleanup.mjs <takeDir> --prep       run storyboard.prep[] then storyboard.checks.before[]
-//   node cleanup.mjs <takeDir>              run storyboard.cleanup[] then storyboard.checks.after[]
+//   node cleanup.mjs <takeDir>              run the steps' undo[] (last step first), storyboard.cleanup[], then storyboard.checks.after[]
+//
+// THE UNDO IS THE TAKE'S (1.50.3): a camera step may carry `undo: [steps]` — what puts back the thing its submit made.
+// The dry run (probe.mjs) only validates those steps; this script runs them after the recording, the last step's
+// undo first, before cleanup[]. The step shapes are the same, plus select ({ selector, option }), scroll, settle.
 //
 // Steps use the storyboard's own step schema, no video, headless on the
 // recorder profile: goto | click | type | press | hover | wait | expect | absent.
@@ -18,12 +22,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
+import { openOptions, matchOption } from "./screen-read.mjs";
 
 const dir = process.argv[2];
 const prep = process.argv.includes("--prep");
 if (!dir) { console.error("Usage: node cleanup.mjs <takeDir> [--prep]"); process.exit(2); }
 const sb = JSON.parse(fs.readFileSync(path.join(dir, "storyboard.json"), "utf8"));
-const steps = prep ? (sb.prep ?? []) : (sb.cleanup ?? []);
+const stepUndos = prep ? [] : [...(Array.isArray(sb.steps) ? sb.steps : [])].reverse().flatMap((s) => (Array.isArray(s.undo) ? s.undo : []));
+const steps = prep ? (sb.prep ?? []) : [...stepUndos, ...(sb.cleanup ?? [])];
 const checks = prep ? (sb.checks?.before ?? []) : (sb.checks?.after ?? []);
 const outName = prep ? "prep.json" : "cleanup.json";
 if (steps.length === 0 && checks.length === 0) {
@@ -63,7 +69,19 @@ async function run(step, isCheck) {
   const rec = { label, action: step.action, ok: true };
   try {
     if (step.action === "goto") { await page.goto(step.url, { waitUntil: "load", timeout: 60000 }); await page.waitForTimeout(step.after ?? 1500); }
-    else if (step.action === "wait") { await page.waitForTimeout(step.ms ?? 1000); }
+    else if (step.action === "wait" || step.action === "settle") { await page.waitForTimeout(step.ms ?? 1000); }
+    else if (step.action === "scroll") { await page.mouse.wheel(0, step.dy || 0); await page.waitForTimeout(600); }
+    else if (step.action === "select") {
+      const el = await visibleTarget(step.selector, step.minY ?? 0);
+      if (!el) throw new Error(`no visible target for ${step.selector}`);
+      await el.click();
+      const list = await openOptions(page, el, 2000);
+      const k = list.kind ? matchOption(list.options, step.option) : -1;
+      if (k < 0) { await page.keyboard.press("Escape").catch(() => {}); throw new Error(list.kind ? `no option matches ${JSON.stringify(step.option)} (${list.options.join(" · ")})` : "no list opened"); }
+      if (list.kind === "native") { await el.selectOption({ label: list.options[k] }).catch(() => el.selectOption({ index: k })); } else await list.items[k].click();
+      await page.waitForTimeout(step.after ?? 1200);
+      rec.detail = list.options[k];
+    }
     else if (step.action === "press") { await page.keyboard.press(step.key || "Escape"); await page.waitForTimeout(step.after ?? 600); }
     else if (step.action === "expect" || step.action === "absent") {
       const el = await visibleTarget(step.selector, step.minY ?? 0);

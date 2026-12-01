@@ -116,12 +116,13 @@ try {
 try {
   const sbp = path.join(dir, "storyboard.json");
   const sb = fs.existsSync(sbp) ? JSON.parse(fs.readFileSync(sbp, "utf8")) : {};
-  if (Array.isArray(sb.cleanup) && sb.cleanup.length > 0) {
+  const undoSteps = Array.isArray(sb.steps) ? sb.steps.filter((s) => Array.isArray(s.undo) && s.undo.length).length : 0; // a step's undo[] (1.50.3) is cleanup too
+  if ((Array.isArray(sb.cleanup) && sb.cleanup.length > 0) || undoSteps > 0) {
     const cp = path.join(dir, "cleanup.json");
     const rep = fs.existsSync(cp) ? JSON.parse(fs.readFileSync(cp, "utf8")) : null;
     if (!rep || rep.ok !== true) {
       if (process.argv.includes("--allow-uncleaned")) console.error("WARNING: staging a take whose cleanup did not run or did not pass (--allow-uncleaned). The workspace may still carry what the take created.");
-      else { console.error(`This take declares cleanup[] but ${rep ? "cleanup.json says NOT ok" : "cleanup.json is missing"}. Run: node scripts/cleanup.mjs ${dir}  (then stage again)`); process.exit(1); }
+      else { console.error(`This take declares ${undoSteps ? `undo[] on ${undoSteps} step${undoSteps === 1 ? "" : "s"}` : "cleanup[]"} but ${rep ? "cleanup.json says NOT ok" : "cleanup.json is missing"}. Run: node scripts/cleanup.mjs ${dir}  (then stage again)`); process.exit(1); }
     }
   }
 } catch (e) { console.error(`cleanup check skipped: ${e.message}`); }
