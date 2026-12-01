@@ -103,7 +103,190 @@ export function readScreen(opts) {
     if (tag === "select") item.options = [...el.options].map((op) => clean(op.textContent)).filter(Boolean).slice(0, 40);
     return item;
   };
-  const key = (it) => `${it.tag}|${it.role}|${it.label}|${it.href || ""}|${it.type || ""}|${it.placeholder || ""}`;
+  const key = (it) => `${it.tag}|${it.role}|${it.label}|${it.context || ""}|${it.tile ? it.tile.group : ""}|${it.href || ""}|${it.type || ""}|${it.placeholder || ""}`;
+  const q = (s) => JSON.stringify(String(s));
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/([^\w-])/g, "\\$1"));
+  const norm = (t) => clean(t).toLowerCase();
+
+  // ── TILES (1.50.2, eval 2026-12-01: "my click on the Trend type timed out", "I couldn't match the Admin role
+  // button"). A choice drawn as a card — a radio tile, a pressed/selected tile, a <label> wrapping a radio, a button
+  // whose text is a bold title over a sentence, a bare div with cursor: pointer inside a dialog — is named by its
+  // TITLE, not its whole paragraph, printed as `tile "Trend" (button under "Type") — One metric over time… →
+  // button:has-text("Trend")`, with the selector shape to copy.
+  const TILE_ONLY = '[aria-pressed], [aria-selected], [data-state], [tabindex="0"], label:has(input[type=radio]), label:has(input[type=checkbox])';
+  const TILE_SCOPE = "form, dialog, [role=dialog], [role=alertdialog], [aria-modal=true], [role=radiogroup], [role=group], fieldset";
+  const TITLE_EL = "h1, h2, h3, h4, h5, h6, b, strong, [data-slot*=title], [class*=title], [class*=heading], [class*=name], [class*=label]";
+  const ownText = (el) => clean([...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" "));
+  /** The short title of a card-shaped element and the rest of its words; null when it has no short title. */
+  const titleAndRest = (el) => {
+    const all = clean(el.innerText);
+    if (!all) return null;
+    // A bold title over a sentence ("Trend / One metric over time, day by day.") is named by the title; a short text
+    // with no title element is its own name.
+    const t = [...el.querySelectorAll(TITLE_EL)].map((x) => clean(x.innerText)).find((x) => x && x.length <= 40 && x.length < all.length);
+    if (t) return { title: t, rest: clean(all.replace(t, "")).slice(0, 90) };
+    if (all.length <= 40) return { title: all, rest: "" };
+    return null;
+  };
+  const tileState = (el) => {
+    const ac = el.getAttribute("aria-checked"), ap = el.getAttribute("aria-pressed"), as = el.getAttribute("aria-selected"), ds = el.getAttribute("data-state");
+    if (ac) return ac === "true" ? "checked" : "not checked";
+    if (ap) return ap === "true" ? "pressed" : "not pressed";
+    if (as) return as === "true" ? "selected" : "not selected";
+    if (ds && /^(checked|unchecked|on|off|active|inactive|selected)$/.test(ds)) return ds;
+    const inp = el.matches("label") ? el.querySelector("input[type=radio], input[type=checkbox]") : null;
+    if (inp) return inp.checked ? "checked" : "not checked";
+    const cls = (String(el.className || "").match(/(^|\s)(selected|active|checked|current|on)(\s|$)/i) || [])[2]; if (cls) return `${cls.toLowerCase()} (by its class)`;
+    return "";
+  };
+  /** The words over a group of tiles ("Type", "Role"): a legend, the group's label, or the short text just before the tiles. */
+  const groupOf = (el) => {
+    const g = el.closest("[role=radiogroup], [role=group], fieldset");
+    if (g) { const t = clean(g.getAttribute("aria-label") || byId(g.getAttribute("aria-labelledby")) || g.querySelector("legend")?.innerText || ""); if (t && t.length <= 40) return t; }
+    const isTileLike = (x) => x !== null && x.nodeType === 1 && x.tagName === el.tagName && clean(x.innerText).length > 0;
+    let p = el.parentElement;
+    for (let d = 0; p && d < 2; d++, p = p.parentElement) {
+      const kids = [...p.children];
+      if (kids.filter(isTileLike).length < 2) continue;
+      const first = kids.find((k) => !isTileLike(k) && !k.matches(CONTROL) && !k.querySelector(CONTROL));
+      const lead = first && kids.indexOf(first) < kids.findIndex(isTileLike) ? clean(first.innerText) : "";
+      if (lead && lead.length <= 40) return lead;
+      const prev = p.previousElementSibling;
+      if (prev && !prev.matches(CONTROL) && !prev.querySelector(CONTROL)) { const t = clean(prev.innerText); if (t && t.length <= 40) return t; }
+    }
+    return "";
+  };
+  /** Inside an open dialog the shape starts with the dialog, or the first match is a look-alike behind the backdrop
+   *  (the planner's "Trend" click of 2026-12-01 timed out on a button under the dialog). */
+  const MODAL = "[role=dialog], [role=alertdialog], dialog[open], [aria-modal=true]";
+  const scopeOf = (el) => { const m = el.closest(MODAL); return m ? (roleOf(m) ? `[role=${roleOf(m)}] ` : m.tagName.toLowerCase() === "dialog" ? "dialog " : "[aria-modal=true] ") : ""; };
+  /** The selector shape a planner copies for a tile. */
+  const tileSelector = (el, title, kind) => {
+    const tid = el.getAttribute("data-testid") || el.getAttribute("data-test");
+    if (tid) return `[data-testid=${q(tid)}]`;
+    const base = scopeOf(el) + tileBase(el, title, kind);
+    // "Trend" inside a sibling "Trend by country": the tile's own exact text tells them apart.
+    const clash = el.parentElement && [...el.parentElement.children].some((x) => x !== el && norm(x.innerText).includes(norm(title)) && norm(x.innerText) !== norm(title));
+    return clash && !/\[data-value|text=/.test(base) ? `${base} >> text=${q(title)}` : base;
+  };
+  const tileBase = (el, title, kind) => {
+    const dv = el.getAttribute("data-value") || el.getAttribute("value");
+    if (dv && el.tagName.toLowerCase() !== "input" && el.tagName.toLowerCase() !== "button") return `[data-value='${dv}']`;
+    if (kind === "label") return `label:has-text(${q(title)})`;
+    const role = roleOf(el);
+    if (role) return `[role=${role}]:has-text(${q(title)})`;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "button" || tag === "a") return `${tag}:has-text(${q(title)})`;
+    if (el.hasAttribute("aria-pressed")) return `[aria-pressed]:has-text(${q(title)})`;
+    if (el.hasAttribute("aria-selected")) return `[aria-selected]:has-text(${q(title)})`;
+    if (el.hasAttribute("data-state")) return `[data-state]:has-text(${q(title)})`;
+    if (el.getAttribute("tabindex") === "0") return `[tabindex="0"]:has-text(${q(title)})`;
+    return `text=${q(title)}`;
+  };
+  /** Is this control drawn as a tile? Returns the tile facts or null. */
+  const tileOf = (el, kind) => {
+    const tag = el.tagName.toLowerCase();
+    const role = roleOf(el);
+    const tr = titleAndRest(el);
+    if (!tr) return null;
+    const flagged = /^(radio|option|menuitemradio)$/.test(role) || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-selected") || /^(checked|unchecked|on|off|active|inactive|selected)$/.test(el.getAttribute("data-state") || "") || kind === "label" || kind === "pointer" || (kind === "flag" && el.getAttribute("tabindex") === "0" && !tr.rest && el.closest(TILE_SCOPE));
+    // A button whose words are a title over a sentence, inside a dialog or a form: a card-style choice (Meridian's
+    // report types and roles are <button><b>Trend</b><small>One metric over time…</small></button>).
+    const cardButton = (tag === "button" || role === "button") && tr.rest && el.closest(TILE_SCOPE);
+    if (!flagged && !cardButton) return null;
+    return { title: tr.title, rest: tr.rest, state: tileState(el), group: groupOf(el), selector: tileSelector(el, tr.title, kind), kind: kind === "label" ? "label" : kind === "pointer" ? tag : role ? `${tag !== "div" && tag !== "span" ? tag + " " : ""}role=${role}` : tag };
+  };
+  const describeTile = (el, kind) => {
+    const t = tileOf(el, kind);
+    if (!t) return null;
+    const item = { tag: el.tagName.toLowerCase(), role: roleOf(el), label: t.title, by: "text", value: "", tile: t };
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") item.disabled = true;
+    return item;
+  };
+  /** Bare clickable tiles inside dialogs and forms: not a control, not inside one, cursor: pointer, a short text of their own. */
+  const pointerTiles = (root) => {
+    const out = [];
+    for (const scope of root.querySelectorAll(TILE_SCOPE)) {
+      if (!vis(scope)) continue;
+      for (const el of scope.querySelectorAll("*")) {
+        if (out.length >= 40) return out;
+        if (el.matches(CONTROL) || el.closest(CONTROL) || el.querySelector(CONTROL) || el.matches("svg, svg *, label")) continue;
+        if (!vis(el)) continue;
+        const text = clean(el.innerText);
+        if (!text || text.length > 40) continue;
+        if (getComputedStyle(el).cursor !== "pointer") continue;
+        // The outermost element of a chain that shares the text: the parent speaks for its spans.
+        const p = el.parentElement;
+        if (p && !p.matches(CONTROL) && clean(p.innerText) === text && getComputedStyle(p).cursor === "pointer") continue;
+        out.push(el);
+      }
+    }
+    return out;
+  };
+
+  // ── CONTEXT NAMES (1.50.2, eval 2026-12-01: "on Integrations I found only a Disconnect and a Connect button, with
+  // no name"). A button or link whose name is generic, or repeats on the page, is told apart by the card it sits
+  // in: `button "Disconnect" (in "Segment") → div.integration:has-text("Segment") >> button:has-text("Disconnect")`.
+  const GENERIC = /^(connect|disconnect|edit|delete|remove|open|view|manage|configure|add|install|uninstall|enable|disable|more|settings|details|options|actions|copy|download|upload|rename|duplicate|archive|restore|retry|run|pause|resume|stop|start|select|choose|change|update|upgrade|invite|share|export|import|preview|learn more|see all|show more|view all|\+|…|\.\.\.)$/i;
+  const NAMED = "a[href], button, [role=button], [role=menuitem]";
+  const nameOf = (el) => clean(el.getAttribute("aria-label")) || byId(el.getAttribute("aria-labelledby")) || clean(el.innerText) || clean(el.getAttribute("title"));
+  let nameCounts = null;
+  const repeats = (name, tag) => {
+    if (!nameCounts) { nameCounts = new Map(); for (const c of document.querySelectorAll(NAMED)) { if (!vis(c)) continue; const n = norm(nameOf(c)); if (!n) continue; nameCounts.set(n, (nameCounts.get(n) || 0) + 1); const k = `${c.tagName.toLowerCase()}|${n}`; nameCounts.set(k, (nameCounts.get(k) || 0) + 1); } }
+    return (nameCounts.get(tag ? `${tag}|${norm(name)}` : norm(name)) || 0) > 1;
+  };
+  const cardTitle = (card, el) => {
+    for (const t of card.querySelectorAll(TITLE_EL)) {
+      if (t === el || el.contains(t) || t.contains(el) || t.closest(CONTROL)) continue;
+      const own = ownText(t) || clean(t.innerText);
+      if (own && own.length >= 2 && own.length <= 40) return own;
+    }
+    // No title element: the first short text leaf that is not inside a control (never a 1-letter avatar).
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const t = clean(n.textContent);
+      if (t.length < 2 || t.length > 40 || n.parentElement.closest(CONTROL) || !vis(n.parentElement)) continue;
+      return t;
+    }
+    return "";
+  };
+  const cardSelector = (card) => {
+    const tid = card.getAttribute("data-testid") || card.getAttribute("data-test");
+    if (tid) return `[data-testid=${q(tid)}]`;
+    const tag = card.tagName.toLowerCase();
+    const cls = [...card.classList].find((c) => !/^(flex|grid|block|relative|absolute|w-|h-|p-|m-|gap-|items-|justify-|rounded|border|bg-|text-|shadow|group|peer)/.test(c));
+    if (cls) return `${tag}.${esc(cls)}`;
+    if (roleOf(card)) return `${tag}[role=${roleOf(card)}]`;
+    if (card.getAttribute("data-slot")) return `${tag}[data-slot=${q(card.getAttribute("data-slot"))}]`;
+    return tag;
+  };
+  /** The card a generic button belongs to: the nearest ancestor that holds no second control of the same name, and a title. */
+  const contextOf = (el, name) => {
+    const n = norm(name);
+    const tag = el.tagName.toLowerCase();
+    const mine = `${tag}:has-text(${q(name)})`;
+    const scope = scopeOf(el);
+    const nth = () => {
+      const all = [...document.querySelectorAll(tag)].filter((c) => vis(c) && norm(nameOf(c)) === n);
+      if (all.length < 2) return null;
+      // The one of its name inside the open dialog: the dialog is the shape (never an index while a dialog is up).
+      if (scope && all.filter((c) => c.closest(MODAL)).length === 1 && el.closest(MODAL)) return { title: "", selector: scope + mine };
+      const i = all.indexOf(el);
+      return i >= 0 ? { title: "", selector: `:nth-match(${mine}, ${i + 1})` } : null;
+    };
+    let p = el.parentElement;
+    for (let d = 0; p && d < 8 && p !== document.body; d++, p = p.parentElement) {
+      if (p.matches(OVERLAY) || p.matches("form, main, nav, header, footer, table, tbody, ul, ol")) break;
+      if ([...p.querySelectorAll(NAMED)].some((c) => c !== el && !c.contains(el) && norm(nameOf(c)) === n)) break; // a list, not a card
+      const title = cardTitle(p, el);
+      if (!title) continue;
+      const sel = cardSelector(p);
+      const cards = [...document.querySelectorAll(sel)].filter((c) => vis(c) && norm(c.innerText).includes(norm(title)) && [...c.querySelectorAll(NAMED)].some((x) => norm(nameOf(x)) === n) && !c.querySelector(`${sel}`));
+      if (cards.length === 1 && cards[0] === p) return { title, selector: `${scope}${sel}:has-text(${q(title)}) >> ${mine}` };
+      return { title, selector: (nth() || {}).selector || `${scope}${sel}:has-text(${q(title)}) >> ${mine}` };
+    }
+    return nth();
+  };
 
   // Open overlays, outermost first, without the full-page backdrop and without the triggers that merely carry
   // data-state=open (a Radix select trigger while its list is open).
@@ -129,13 +312,35 @@ export function readScreen(opts) {
   let count = 0;
   const collect = (root, inOverlay) => {
     const items = [];
-    for (const el of root.querySelectorAll(CONTROL)) {
+    // Controls, then the tile-only elements (pressed/selected/radio labels), then bare pointer tiles in dialogs and
+    // forms — in document order, so a tile lands where a person sees it.
+    const pointer = new Set(pointerTiles(root));
+    const all = [...root.querySelectorAll(`${CONTROL}, ${TILE_ONLY}`), ...pointer].filter((el, i, a) => a.indexOf(el) === i);
+    all.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    for (const el of all) {
       if (count >= MAX) break;
       if (!vis(el)) continue;
       if (inOverlay === false && overlays.some((ov) => ov.contains(el))) continue;
       if (o.rail === false && el.getBoundingClientRect().x < 90) continue;
-      // An option inside a listbox the overlay pass already read, or a label-wrapped input's own wrapper.
-      const it = describe(el);
+      let it;
+      if (el.matches(CONTROL)) {
+        // A radio/checkbox inside a <label> tile: the label speaks for it.
+        if (el.matches("input[type=radio], input[type=checkbox]") && el.closest("label") && vis(el.closest("label"))) continue;
+        it = describeTile(el, "control") || describe(el);
+        // A generic or repeated name (Connect, Disconnect, Open, Edit…) is told apart by its card.
+        if (!it.tile && it.label && (it.by === "text" || it.by === "aria-label") && el.matches(NAMED) && (it.tag === "a" ? repeats(it.label, "a") : GENERIC.test(it.label) || repeats(it.label))) {
+          const c = contextOf(el, it.label);
+          if (c) { if (c.title) it.context = c.title; it.selector = c.selector; }
+        }
+      } else if (pointer.has(el)) {
+        if (el.closest(CONTROL)) continue;
+        it = describeTile(el, "pointer");
+      } else {
+        if (el.closest(CONTROL) && !el.matches("label")) continue;
+        if (!el.matches("label") && el.querySelector(CONTROL)) continue;
+        it = describeTile(el, el.matches("label") ? "label" : "flag");
+      }
+      if (!it) continue;
       const k = key(it);
       if (seen.has(k)) continue;
       seen.add(k);
@@ -154,6 +359,12 @@ export function readScreen(opts) {
 /** One control as a line a planner can copy from. */
 export const formatControl = (it) => {
   const tag = `${it.tag}${it.role && it.role !== it.tag ? `[role=${it.role}]` : ""}`;
+  if (it.tile) {
+    // tile "Trend" (button under "Type", checked) — One metric over time, day by day. → button:has-text("Trend")
+    const t = it.tile;
+    const facts = [t.kind + (t.group ? ` under "${t.group}"` : ""), t.state].filter(Boolean).join(", ");
+    return `tile "${it.label}" (${facts})${t.rest ? ` — ${t.rest}` : ""}${it.disabled ? " [disabled]" : ""} → ${t.selector}`;
+  }
   let s = tag;
   if (it.label) s += ` "${it.label}"${it.by === "label" ? " (by its label)" : it.by === "placeholder" ? " (by its placeholder)" : it.by === "title" ? " (by its title)" : ""}`;
   else s += " (no label)";
@@ -166,6 +377,8 @@ export const formatControl = (it) => {
   if (it.submit) s += " [submit]";
   if (it.disabled) s += " [disabled]";
   if (it.haspopup && !it.options) s += ` [opens a ${it.haspopup === "true" ? "menu" : it.haspopup}]`;
+  if (it.context) s += ` (in "${it.context}")`;
+  if (it.selector) s += ` → ${it.selector}`;
   return s;
 };
 
